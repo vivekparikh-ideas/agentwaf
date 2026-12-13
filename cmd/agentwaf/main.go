@@ -1,0 +1,293 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"agentwaf/internal/demo"
+	"agentwaf/internal/policy"
+	"agentwaf/internal/proxy"
+	"agentwaf/internal/schemalock"
+	"agentwaf/internal/taint"
+)
+
+const version = "0.1.0"
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(1)
+	}
+
+	sub := os.Args[1]
+	var err error
+	switch sub {
+	case "wrap":
+		err = cmdWrap(os.Args[2:])
+	case "init":
+		err = cmdInit(os.Args[2:])
+	case "approve":
+		err = cmdApprove(os.Args[2:])
+	case "reset":
+		err = cmdReset(os.Args[2:])
+	case "lock":
+		err = cmdLock(os.Args[2:])
+	case "tail":
+		err = cmdTail(os.Args[2:])
+	case "demo":
+		err = demo.Run()
+	case "version", "--version", "-v":
+		fmt.Printf("agentwaf v%s\n", version)
+	case "help", "--help", "-h":
+		printUsage()
+	default:
+		fmt.Fprintf(os.Stderr, "unknown subcommand %q\n\n", sub)
+		printUsage()
+		os.Exit(1)
+	}
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentwaf error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func printUsage() {
+	fmt.Print(`AgentWAF — Inline Runtime Firewall for MCP AI Agents
+
+Usage:
+  agentwaf wrap [flags] -- <mcp-server-cmd> [args...]   Wrap an MCP server over stdio
+  agentwaf init <path-to-mcp.json>                      Auto-wrap servers in an MCP config file
+  agentwaf approve <req_id>                             Approve a quarantined tool call once
+  agentwaf reset [--session ID]                         Clear taint labels for a session
+  agentwaf lock [list | reset <server>]                 Inspect or reset SHA-256 tool schema pins
+  agentwaf tail [-n 20]                                 View recent JSONL firewall audit events
+  agentwaf demo                                         Run live prompt-injection & rug-pull demo
+  agentwaf version                                      Print version
+`)
+}
+
+func cmdWrap(args []string) error {
+	// Split flags before "--" from upstream command after "--"
+	dashIdx := -1
+	for i, a := range args {
+		if a == "--" {
+			dashIdx = i
+			break
+		}
+	}
+	if dashIdx == -1 || dashIdx+1 >= len(args) {
+		return fmt.Errorf("usage: agentwaf wrap [--server NAME] [--session ID] [--policy FILE] -- <cmd> [args...]")
+	}
+
+	fs := flag.NewFlagSet("wrap", flag.ContinueOnError)
+	serverName := fs.String("server", "", "Logical MCP server name (default: inferred from command)")
+	sessionID := fs.String("session", "default", "Shared session ID for cross-server taint tracking")
+	policyPath := fs.String("policy", ".agentwaf.yml", "Path to YAML policy file")
+	if err := fs.Parse(args[:dashIdx]); err != nil {
+		return err
+	}
+
+	upstreamCmd := args[dashIdx+1]
+	upstreamArgs := args[dashIdx+2:]
+
+	srv := *serverName
+	if srv == "" {
+		srv = filepath.Base(upstreamCmd)
+		if len(upstreamArgs) > 0 {
+			for _, a := range upstreamArgs {
+				if !strings.HasPrefix(a, "-") {
+					srv = filepath.Base(a)
+					break
+				}
+			}
+		}
+	}
+
+	pol, err := policy.Load(*policyPath)
+	if err != nil {
+		return err
+	}
+	fw, err := proxy.NewFirewall(pol, srv, *sessionID)
+	if err != nil {
+		return err
+	}
+	return fw.WrapCommand(upstreamCmd, upstreamArgs)
+}
+
+func cmdInit(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: agentwaf init <path-to-mcp-config.json>")
+	}
+	cfgPath := args[0]
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", cfgPath, err)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("parse JSON %s: %w", cfgPath, err)
+	}
+	servers, ok := doc["mcpServers"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("no 'mcpServers' object found in %s", cfgPath)
+	}
+
+	// Backup original config before editing
+	backupPath := cfgPath + ".bak"
+	if err := os.WriteFile(backupPath, raw, 0o600); err != nil {
+		return fmt.Errorf("write backup %s: %w", backupPath, err)
+	}
+
+	wrappedCount := 0
+	for name, entry := range servers {
+		srvMap, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		cmdStr, _ := srvMap["command"].(string)
+		if cmdStr == "" || filepath.Base(cmdStr) == "agentwaf" {
+			continue
+		}
+		newArgs := []any{"wrap", "--server", name, "--", cmdStr}
+		if oldArgs, ok := srvMap["args"].([]any); ok {
+			newArgs = append(newArgs, oldArgs...)
+		}
+		srvMap["command"] = "agentwaf"
+		srvMap["args"] = newArgs
+		wrappedCount++
+	}
+
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(cfgPath, append(out, '\n'), 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("Wrapped %d MCP server(s) in %s (backup saved to %s)\n", wrappedCount, cfgPath, backupPath)
+	return nil
+}
+
+func cmdApprove(args []string) error {
+	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
+	policyPath := fs.String("policy", ".agentwaf.yml", "Path to policy file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: agentwaf approve <req_id>")
+	}
+	pol, err := policy.Load(*policyPath)
+	if err != nil {
+		return err
+	}
+	eng := taint.NewEngine(pol.SessionStateDir)
+	ap, err := eng.Approve(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Approved one-time call %s (%s.%s) in session %q\n", ap.ID, ap.Server, ap.Tool, ap.SessionID)
+	return nil
+}
+
+func cmdReset(args []string) error {
+	fs := flag.NewFlagSet("reset", flag.ContinueOnError)
+	sessionID := fs.String("session", "default", "Session ID to reset")
+	policyPath := fs.String("policy", ".agentwaf.yml", "Path to policy file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	pol, err := policy.Load(*policyPath)
+	if err != nil {
+		return err
+	}
+	eng := taint.NewEngine(pol.SessionStateDir)
+	if err := eng.Reset(*sessionID); err != nil {
+		return err
+	}
+	fmt.Printf("Reset taint state for session %q\n", *sessionID)
+	return nil
+}
+
+func cmdLock(args []string) error {
+	pol, err := policy.Load(".agentwaf.yml")
+	if err != nil {
+		return err
+	}
+	lf, err := schemalock.Load(pol.LockfilePath)
+	if err != nil {
+		return err
+	}
+	action := "list"
+	if len(args) > 0 {
+		action = args[0]
+	}
+	switch action {
+	case "list":
+		if len(lf.Servers) == 0 {
+			fmt.Println("No pinned MCP tools yet.")
+			return nil
+		}
+		for srv, tools := range lf.Servers {
+			fmt.Printf("Server: %s (%d pinned tool(s))\n", srv, len(tools))
+			for name, pin := range tools {
+				fmt.Printf("  - %-28s sha256:%s\n", name, pin.SHA256[:12])
+			}
+		}
+	case "reset":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: agentwaf lock reset <server>")
+		}
+		lf.ResetServer(args[1])
+		if err := lf.Save(pol.LockfilePath); err != nil {
+			return err
+		}
+		fmt.Printf("Cleared pinned schema hashes for server %q\n", args[1])
+	default:
+		return fmt.Errorf("unknown lock action %q (expected list or reset)", action)
+	}
+	return nil
+}
+
+func cmdTail(args []string) error {
+	fs := flag.NewFlagSet("tail", flag.ContinueOnError)
+	limit := fs.Int("n", 20, "Number of recent audit events to print")
+	policyPath := fs.String("policy", ".agentwaf.yml", "Path to policy file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	pol, err := policy.Load(*policyPath)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(pol.AuditLogPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			fmt.Println("No audit events recorded yet.")
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+
+	var lines []string
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		lines = append(lines, sc.Text())
+	}
+	start := 0
+	if len(lines) > *limit {
+		start = len(lines) - *limit
+	}
+	for _, ln := range lines[start:] {
+		fmt.Println(ln)
+	}
+	return nil
+}

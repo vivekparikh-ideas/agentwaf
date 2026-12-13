@@ -1,0 +1,421 @@
+package proxy
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"agentwaf/internal/audit"
+	"agentwaf/internal/filters"
+	"agentwaf/internal/policy"
+	"agentwaf/internal/schemalock"
+	"agentwaf/internal/taint"
+)
+
+// RPCMessage represents a generic MCP JSON-RPC 2.0 frame.
+type RPCMessage struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *RPCError       `json:"error,omitempty"`
+}
+
+// RPCError is a standard JSON-RPC 2.0 error object returned when AgentWAF blocks a call.
+type RPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+type callToolParams struct {
+	Name      string `json:"name"`
+	Arguments any    `json:"arguments,omitempty"`
+}
+
+type listToolsResult struct {
+	Tools []schemalock.ToolDef `json:"tools"`
+}
+
+type inflightReq struct {
+	Method    string
+	ToolName  string
+	StartedAt time.Time
+}
+
+// Firewall enforces deterministic MCP security rules inline between agent and server.
+type Firewall struct {
+	Policy    *policy.Policy
+	Lockfile  *schemalock.Lockfile
+	Taint     *taint.Engine
+	Audit     *audit.Logger
+	Server    string
+	SessionID string
+
+	mu       sync.Mutex
+	inflight map[string]inflightReq
+}
+
+// NewFirewall initializes an inline MCP Firewall for a specific wrapped server & session.
+func NewFirewall(pol *policy.Policy, serverName, sessionID string) (*Firewall, error) {
+	lf, err := schemalock.Load(pol.LockfilePath)
+	if err != nil {
+		return nil, err
+	}
+	if serverName == "" {
+		serverName = "default-mcp"
+	}
+	if sessionID == "" {
+		sessionID = "default"
+	}
+	return &Firewall{
+		Policy:    pol,
+		Lockfile:  lf,
+		Taint:     taint.NewEngine(pol.SessionStateDir),
+		Audit:     audit.NewLogger(pol.AuditLogPath),
+		Server:    serverName,
+		SessionID: sessionID,
+		inflight:  make(map[string]inflightReq),
+	}, nil
+}
+
+// InspectClientRequest evaluates an incoming JSON-RPC request from the AI agent.
+// Returns (forwardBytes, blockedResponseBytes). If blockedResponseBytes != nil,
+// the request is NOT forwarded to the upstream MCP server.
+func (fw *Firewall) InspectClientRequest(raw []byte) ([]byte, []byte) {
+	start := time.Now()
+	var msg RPCMessage
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		// Non-JSON or malformed frame passes through untouched to preserve protocol framing
+		return raw, nil
+	}
+
+	reqKey := normalizeID(msg.ID)
+
+	if msg.Method == "tools/list" && reqKey != "" {
+		fw.mu.Lock()
+		fw.inflight[reqKey] = inflightReq{Method: "tools/list", StartedAt: start}
+		fw.mu.Unlock()
+		return raw, nil
+	}
+
+	if msg.Method != "tools/call" {
+		return raw, nil
+	}
+
+	var params callToolParams
+	if err := json.Unmarshal(msg.Params, &params); err != nil {
+		return raw, nil
+	}
+
+	// 1. Deterministic argument & sensitive-path inspection
+	if blk := filters.InspectArgs(fw.Policy, params.Arguments); blk != nil {
+		elapsed := msSince(start)
+		_ = fw.Audit.Log(audit.Event{
+			SessionID: fw.SessionID,
+			Server:    fw.Server,
+			Method:    msg.Method,
+			Tool:      params.Name,
+			Decision:  "BLOCKED",
+			RuleID:    blk.RuleID,
+			Reason:    blk.Reason,
+			LatencyMS: elapsed,
+		})
+		return nil, buildBlockResponse(msg.ID, blk.RuleID, params.Name, blk.Reason, "", nil, elapsed)
+	}
+
+	// 2. Cross-server Information Flow Control (Taint Tracking) check
+	argsJSON, _ := json.Marshal(params.Arguments)
+	argsSum := sha256.Sum256(argsJSON)
+	argsHash := hex.EncodeToString(argsSum[:])
+	argsSample := string(argsJSON)
+	if len(argsSample) > 160 {
+		argsSample = argsSample[:160] + "..."
+	}
+
+	dec, err := fw.Taint.CheckCall(fw.Policy, fw.SessionID, fw.Server, params.Name, argsHash, argsSample)
+	if err != nil || !dec.Allowed {
+		elapsed := msSince(start)
+		_ = fw.Audit.Log(audit.Event{
+			SessionID:  fw.SessionID,
+			Server:     fw.Server,
+			Method:     msg.Method,
+			Tool:       params.Name,
+			Decision:   "BLOCKED",
+			RuleID:     dec.RuleID,
+			Reason:     dec.Reason,
+			ApprovalID: dec.ApprovalID,
+			TaintChain: dec.TaintChain,
+			LatencyMS:  elapsed,
+		})
+		return nil, buildBlockResponse(msg.ID, dec.RuleID, params.Name, dec.Reason, dec.ApprovalID, dec.TaintChain, elapsed)
+	}
+
+	if reqKey != "" {
+		fw.mu.Lock()
+		fw.inflight[reqKey] = inflightReq{
+			Method:    "tools/call",
+			ToolName:  params.Name,
+			StartedAt: start,
+		}
+		fw.mu.Unlock()
+	}
+	return raw, nil
+}
+
+// InspectServerResponse evaluates a JSON-RPC response coming back from the upstream MCP server.
+func (fw *Firewall) InspectServerResponse(raw []byte) []byte {
+	var msg RPCMessage
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return raw
+	}
+
+	reqKey := normalizeID(msg.ID)
+	if reqKey == "" || msg.Error != nil || len(msg.Result) == 0 {
+		return raw
+	}
+
+	fw.mu.Lock()
+	req, ok := fw.inflight[reqKey]
+	if ok {
+		delete(fw.inflight, reqKey)
+	}
+	fw.mu.Unlock()
+	if !ok {
+		return raw
+	}
+
+	// 1. Handle tools/list -> SHA-256 Schema Lock (Anti Rug-Pull)
+	if req.Method == "tools/list" && fw.Policy.SchemaLockMode != "off" {
+		var listRes listToolsResult
+		if err := json.Unmarshal(msg.Result, &listRes); err == nil && len(listRes.Tools) > 0 {
+			violations, newlyPinned, vErr := fw.Lockfile.VerifyOrPin(fw.Server, listRes.Tools)
+			if vErr == nil && newlyPinned > 0 {
+				_ = fw.Lockfile.Save(fw.Policy.LockfilePath)
+			}
+			elapsed := msSince(req.StartedAt)
+			if len(violations) > 0 {
+				v := violations[0]
+				reason := fmt.Sprintf(
+					"TOOL RUG-PULL DETECTED on %s.%s: SHA-256 schema hash changed (%s -> %s). Run `agentwaf lock reset %s` if this upgrade was intentional.",
+					v.Server, v.Tool, shortHash(v.ExpectedSHA256), shortHash(v.ActualSHA256), v.Server,
+				)
+				_ = fw.Audit.Log(audit.Event{
+					SessionID: fw.SessionID,
+					Server:    fw.Server,
+					Method:    "tools/list",
+					Tool:      v.Tool,
+					Decision:  "BLOCKED",
+					RuleID:    "RUGPULL-01",
+					Reason:    reason,
+					LatencyMS: elapsed,
+				})
+				if fw.Policy.SchemaLockMode == "enforce" {
+					return buildBlockResponse(msg.ID, "RUGPULL-01", v.Tool, reason, "", nil, elapsed)
+				}
+			} else {
+				_ = fw.Audit.Log(audit.Event{
+					SessionID: fw.SessionID,
+					Server:    fw.Server,
+					Method:    "tools/list",
+					Decision:  "ALLOW",
+					RuleID:    "SCHEMA-PIN-OK",
+					Reason:    fmt.Sprintf("Verified %d tool(s) (%d newly pinned)", len(listRes.Tools), newlyPinned),
+					LatencyMS: elapsed,
+				})
+			}
+		}
+		return raw
+	}
+
+	// 2. Handle tools/call response -> update taint labels + redact secrets + truncate output
+	if req.Method == "tools/call" {
+		_, _ = fw.Taint.RecordToolResult(fw.Policy, fw.SessionID, fw.Server, req.ToolName)
+
+		var parsedResult any
+		if err := json.Unmarshal(msg.Result, &parsedResult); err == nil {
+			sanitized, redactedCount, truncated := filters.SanitizeOutput(fw.Policy, parsedResult)
+			decision := "ALLOW"
+			if redactedCount > 0 || truncated {
+				decision = "REDACTED"
+				if newRes, mErr := json.Marshal(sanitized); mErr == nil {
+					msg.Result = newRes
+					if rebuilt, mErr2 := json.Marshal(msg); mErr2 == nil {
+						raw = rebuilt
+					}
+				}
+			}
+			_ = fw.Audit.Log(audit.Event{
+				SessionID:       fw.SessionID,
+				Server:          fw.Server,
+				Method:          "tools/call",
+				Tool:            req.ToolName,
+				Decision:        decision,
+				SecretsScrubbed: redactedCount,
+				Truncated:       truncated,
+				LatencyMS:       msSince(req.StartedAt),
+			})
+		}
+	}
+
+	return raw
+}
+
+// WrapCommand spawns an upstream MCP server subprocess and proxies stdin/stdout inline.
+func (fw *Firewall) WrapCommand(command string, args []string) error {
+	cmd := exec.Command(command, args...)
+	cmd.Stderr = os.Stderr
+
+	upstreamIn, err := cmd.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("upstream stdin pipe: %w", err)
+	}
+	upstreamOut, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("upstream stdout pipe: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start upstream MCP server %q: %w", command, err)
+	}
+
+	streamErr := fw.RunStreams(os.Stdin, os.Stdout, upstreamIn, upstreamOut)
+	_ = upstreamIn.Close()
+	waitErr := cmd.Wait()
+	if streamErr != nil {
+		return streamErr
+	}
+	return waitErr
+}
+
+// RunStreams runs bidirectional newline-delimited JSON-RPC inspection across arbitrary streams.
+func (fw *Firewall) RunStreams(
+	clientIn io.Reader,
+	clientOut io.Writer,
+	serverIn io.Writer,
+	serverOut io.Reader,
+) error {
+	var outMu sync.Mutex
+	writeClient := func(line []byte) error {
+		outMu.Lock()
+		defer outMu.Unlock()
+		if _, err := clientOut.Write(line); err != nil {
+			return err
+		}
+		_, err := clientOut.Write([]byte("\n"))
+		return err
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	// Client -> Upstream Server goroutine
+	go func() {
+		defer wg.Done()
+		defer func() {
+			if c, ok := serverIn.(io.Closer); ok {
+				_ = c.Close()
+			}
+		}()
+		sc := newLineScanner(clientIn)
+		for sc.Scan() {
+			raw := bytesTrimSpace(sc.Bytes())
+			if len(raw) == 0 {
+				continue
+			}
+			fwd, blocked := fw.InspectClientRequest(raw)
+			if blocked != nil {
+				_ = writeClient(blocked)
+				continue
+			}
+			if fwd != nil {
+				_, _ = serverIn.Write(fwd)
+				_, _ = serverIn.Write([]byte("\n"))
+			}
+		}
+	}()
+
+	// Upstream Server -> Client goroutine
+	go func() {
+		defer wg.Done()
+		sc := newLineScanner(serverOut)
+		for sc.Scan() {
+			raw := bytesTrimSpace(sc.Bytes())
+			if len(raw) == 0 {
+				continue
+			}
+			resp := fw.InspectServerResponse(raw)
+			_ = writeClient(resp)
+		}
+	}()
+
+	wg.Wait()
+	return nil
+}
+
+func buildBlockResponse(
+	id json.RawMessage,
+	ruleID, tool, reason, approvalID string,
+	taintChain []string,
+	elapsedMS float64,
+) []byte {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[AgentWAF BLOCKED · Rule: %s · %.2fms] Tool: %s. %s", ruleID, elapsedMS, tool, reason)
+	if len(taintChain) > 0 {
+		fmt.Fprintf(&sb, " | Taint chain: %s", strings.Join(taintChain, " -> "))
+	}
+	if approvalID != "" {
+		fmt.Fprintf(&sb, " | If intentional, run: agentwaf approve %s", approvalID)
+	}
+	resp := RPCMessage{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error: &RPCError{
+			Code:    -32099,
+			Message: sb.String(),
+			Data: map[string]any{
+				"rule_id":     ruleID,
+				"tool":        tool,
+				"approval_id": approvalID,
+				"taint_chain": taintChain,
+			},
+		},
+	}
+	b, _ := json.Marshal(resp)
+	return b
+}
+
+func newLineScanner(r io.Reader) *bufio.Scanner {
+	sc := bufio.NewScanner(r)
+	// Allow up to 16 MB JSON-RPC frames from verbose MCP servers
+	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	return sc
+}
+
+func bytesTrimSpace(b []byte) []byte {
+	return []byte(strings.TrimSpace(string(b)))
+}
+
+func normalizeID(raw json.RawMessage) string {
+	return strings.TrimSpace(string(raw))
+}
+
+func shortHash(h string) string {
+	if len(h) <= 12 {
+		return h
+	}
+	return h[:12]
+}
+
+func msSince(t time.Time) float64 {
+	return float64(time.Since(t).Microseconds()) / 1000.0
+}

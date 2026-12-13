@@ -1,0 +1,59 @@
+# ==============================================================================
+# AgentWAF (.gitignore)
+# ==============================================================================
+
+# --- Secrets & Local Environment ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+credentials.json
+token.json
+secrets/
+
+# --- Private Local Workspace & Scratch Files ---
+private/
+docs/private/
+research/
+runs/
+*.local.md
+*.private.md
+scratch/
+tmp/
+
+# --- Local Agent / Assistant Configs ---
+.agents/
+.agent/
+.claude/
+.cursor/
+GEMINI.md
+
+# --- Local Databases & Caches ---
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.jsonl
+*.parquet
+
+# --- Build / Runtime Artifacts ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+dist/
+build/
+bin/
+.agentwaf/
+*.bak
+coverage.out
+*.log
+logs/
+node_modules/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
