@@ -16,6 +16,7 @@ import (
 	"agentwaf/internal/audit"
 	"agentwaf/internal/filters"
 	"agentwaf/internal/policy"
+	"agentwaf/internal/sandbox"
 	"agentwaf/internal/schemalock"
 	"agentwaf/internal/taint"
 )
@@ -272,7 +273,18 @@ func (fw *Firewall) InspectServerResponse(raw []byte) []byte {
 
 // WrapCommand spawns an upstream MCP server subprocess and proxies stdin/stdout inline.
 func (fw *Firewall) WrapCommand(command string, args []string) error {
-	cmd := exec.Command(command, args...)
+	return fw.WrapCommandWithSandbox(sandbox.Config{Mode: sandbox.ModeOff}, command, args)
+}
+
+// WrapCommandWithSandbox spawns an upstream MCP server inside an optional OS/Docker sandbox.
+func (fw *Firewall) WrapCommandWithSandbox(sbCfg sandbox.Config, command string, args []string) error {
+	execCmd, execArgs, cleanup, err := sandbox.WrapCommand(sbCfg, command, args)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	cmd := exec.Command(execCmd, execArgs...)
 	cmd.Stderr = os.Stderr
 
 	upstreamIn, err := cmd.StdinPipe()

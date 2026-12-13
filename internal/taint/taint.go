@@ -253,6 +253,31 @@ func (e *Engine) Reset(sessionID string) error {
 	return err
 }
 
+// ListSessions returns all stored session states for operational inspection (`agentwaf status`).
+func (e *Engine) ListSessions() ([]*SessionState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	entries, err := os.ReadDir(e.dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []*SessionState
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		sessID := entry.Name()[:len(entry.Name())-len(".json")]
+		if st, err := e.loadLocked(sessID); err == nil {
+			out = append(out, st)
+		}
+	}
+	return out, nil
+}
+
 func formatChain(chain []Provenance) []string {
 	out := make([]string, 0, len(chain))
 	for _, p := range chain {
