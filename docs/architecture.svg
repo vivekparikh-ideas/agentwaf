@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 460" width="980" height="460" role="img" aria-label="AgentWAF Two-Layer Architecture and High-Security Office Building Model">
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas background (works cleanly on both Light and Dark GitHub themes) -->
+  <rect x="0" y="0" width="980" height="460" rx="18" fill="#0f172a"/>
+  <rect x="1" y="1" width="978" height="458" rx="17" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="28" y="38" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Inter,sans-serif" font-size="18" font-weight="700">AgentWAF Two-Layer Inline Architecture (The High-Security Office Building)</text>
+  <text x="28" y="59" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Inter,sans-serif" font-size="12.5">Single Go binary · Sub-millisecond Layer 1 MCP Firewall (stdio + HTTP/SSE) · Layer 2 OS Kernel Sandbox (Seatbelt / Docker)</text>
+
+  <!-- Left Node: AI Agent -->
+  <rect x="28" y="138" width="202" height="162" rx="14" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+  <text x="129" y="168" text-anchor="middle" fill="#38bdf8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11" font-weight="700">AI AGENT HOST</text>
+  <text x="129" y="191" text-anchor="middle" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="14.5" font-weight="700">Claude Code / Cursor</text>
+  <text x="129" y="211" text-anchor="middle" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11.5">Codex / Enterprise Agent</text>
+  <rect x="44" y="228" width="170" height="54" rx="9" fill="#0f172a" stroke="#334155"/>
+  <text x="129" y="249" text-anchor="middle" fill="#fbbf24" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11.5" font-weight="700">"Brilliant, Gullible Intern"</text>
+  <text x="129" y="268" text-anchor="middle" fill="#cbd5e1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="10.5">Obeys untrusted sticky notes</text>
+
+  <!-- Center Top: Layer 1a stdio -->
+  <rect x="292" y="92" width="290" height="114" rx="14" fill="#13263d" stroke="#38bdf8" stroke-width="2"/>
+  <text x="310" y="116" fill="#38bdf8" font-family="ui-monospace,Menlo,monospace" font-size="12" font-weight="700">LAYER 1a · agentwaf wrap (stdio)</text>
+  <text x="310" y="137" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="13" font-weight="700">Front Desk Guard (Local Laptop)</text>
+  <text x="310" y="158" fill="#cbd5e1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11">• Path/symlink/pipe hardening (&lt; 0.3 ms)</text>
+  <text x="310" y="176" fill="#cbd5e1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11">• SHA-256 tool schema lock (agentwaf.lock)</text>
+  <text x="310" y="194" fill="#cbd5e1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11">• Secret redaction &amp; 16 KB output cap</text>
+
+  <!-- Center Bottom: Layer 1b HTTP/SSE -->
+  <rect x="292" y="232" width="290" height="114" rx="14" fill="#1f1b3a" stroke="#a855f7" stroke-width="2"/>
+  <text x="310" y="256" fill="#c084fc" font-family="ui-monospace,Menlo,monospace" font-size="12" font-weight="700">LAYER 1b · agentwaf serve (HTTP/SSE)</text>
+  <text x="310" y="277" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="13" font-weight="700">Loading Dock + Conveyor Belt X-Ray</text>
+  <text x="310" y="298" fill="#cbd5e1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11">• Proxies POST JSON-RPC &amp; live SSE streams</text>
+  <text x="310" y="316" fill="#cbd5e1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11">• Inline SSE secret scrubbing &amp; rug-pull blocks</text>
+  <text x="310" y="334" fill="#cbd5e1" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11">• 0.51–1.96 ms overhead · GET /healthz</text>
+
+  <!-- Shared State Box -->
+  <rect x="242" y="376" width="440" height="62" rx="12" fill="#2b2110" stroke="#f59e0b" stroke-width="2"/>
+  <text x="462" y="400" text-anchor="middle" fill="#fbbf24" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="12.5" font-weight="700">Shared Walkie-Talkie (~/.agentwaf/sessions/ + agentwaf.lock)</text>
+  <text x="462" y="422" text-anchor="middle" fill="#fde68a" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11">Cross-transport IFC taint (stdio &lt;-&gt; HTTP) · 1-time approve tokens · audit.jsonl</text>
+
+  <!-- Right Top: Layer 2 OS Sandbox -->
+  <rect x="646" y="84" width="306" height="132" rx="14" fill="#2a1218" stroke="#f87171" stroke-width="2" stroke-dasharray="6,4"/>
+  <text x="799" y="106" text-anchor="middle" fill="#fca5a5" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11.5" font-weight="700">LAYER 2 · OS KERNEL SANDBOX (--sandbox --no-net)</text>
+  <text x="799" y="123" text-anchor="middle" fill="#fecaca" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11">"Locked Glass Room + Cell-Phone Signal Jammer"</text>
+  <rect x="666" y="133" width="266" height="48" rx="9" fill="#1e293b" stroke="#f87171"/>
+  <text x="799" y="154" text-anchor="middle" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="12.5" font-weight="700">Local stdio MCP Server</text>
+  <text x="799" y="171" text-anchor="middle" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="10.5">GitHub / Filesystem / Memory / Shell</text>
+  <text x="799" y="201" text-anchor="middle" fill="#fca5a5" font-family="ui-monospace,Menlo,monospace" font-size="10.5">Seatbelt / Docker: denies ~/.ssh, ~/.aws, raw TCP</text>
+
+  <!-- Right Bottom: Remote HTTP/SSE Upstream -->
+  <rect x="646" y="236" width="306" height="106" rx="14" fill="#1e293b" stroke="#475569" stroke-width="2"/>
+  <text x="799" y="264" text-anchor="middle" fill="#38bdf8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11" font-weight="700">REMOTE UPSTREAM</text>
+  <text x="799" y="287" text-anchor="middle" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="14" font-weight="700">Cloud HTTP/SSE MCP Servers</text>
+  <text x="799" y="307" text-anchor="middle" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11.5">Remote Slack / Docs / Jira / Internal APIs</text>
+  <text x="799" y="328" text-anchor="middle" fill="#4ade80" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11" font-weight="700">0 upstream requests sent on blocked calls</text>
+
+  <!-- Arrows: Agent -> Layer 1a & 1b -->
+  <path d="M 230 185 L 260 185 L 260 148 L 288 148" fill="none" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+  <path d="M 230 250 L 260 250 L 260 288 L 288 288" fill="none" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+
+  <!-- Arrows: Layer 1a -> Layer 2 & Layer 1b -> Remote -->
+  <path d="M 582 148 L 642 148" fill="none" stroke="#f87171" stroke-width="2.2" marker-end="url(#arrow-red)"/>
+  <path d="M 582 288 L 642 288" fill="none" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+
+  <!-- Shared Walkie-Talkie Dashed Arrows (routed cleanly without crossing text) -->
+  <path d="M 315 206 L 315 218 L 274 218 L 274 372" fill="none" stroke="#f59e0b" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#arrow-amber)"/>
+  <path d="M 437 346 L 437 372" fill="none" stroke="#f59e0b" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#arrow-amber)"/>
+</svg>

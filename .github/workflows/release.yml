@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Cross-Platform Binaries & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Run vet and race tests
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Build release archives
+        run: |
+          mkdir -p dist
+          VERSION="${GITHUB_REF_NAME}"
+          for target in "darwin arm64" "darwin amd64" "linux amd64" "linux arm64"; do
+            set -- $target
+            GOOS=$1
+            GOARCH=$2
+            OUT="agentwaf_${VERSION}_${GOOS}_${GOARCH}"
+            mkdir -p "dist/${OUT}"
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go build -trimpath -ldflags="-s -w" -o "dist/${OUT}/agentwaf" ./cmd/agentwaf
+            cp README.md LICENSE "dist/${OUT}/"
+            tar -czf "dist/${OUT}.tar.gz" -C dist "${OUT}"
+            rm -rf "dist/${OUT}"
+          done
+          (cd dist && sha256sum *.tar.gz > checksums.txt)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/checksums.txt
