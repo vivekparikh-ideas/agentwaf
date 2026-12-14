@@ -4,6 +4,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.23+-00ADD8.svg)](go.mod)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25198682.svg)](https://doi.org/10.5281/zenodo.25198682)
 [![Security Policy](https://img.shields.io/badge/Security-SECURITY.md-green.svg)](SECURITY.md)
 
 AgentWAF is a single-binary Go proxy that sits transparently between AI agents (Claude Code, Cursor, Codex, Windsurf) and both local (`stdio`) and remote (`Streamable HTTP / SSE`) MCP servers. It enforces deterministic runtime security in under 2 ms with zero LLM calls and zero changes to existing clients or MCP servers.
@@ -131,6 +132,14 @@ Run the built-in Go race-checked test suite locally:
 ```bash
 go test -race -v ./...
 ```
+
+---
+
+## Research Paper
+
+Read the full empirical audit of the top 90 public MCP servers (773,476 combined GitHub stars) and two-layer inline architecture:
+
+- **Preprint (Zenodo DOI):** [AgentWAF: Securing the Model Context Protocol at Runtime - An Empirical Audit of 90 MCP Servers and Two-Layer Inline Enforcement](https://doi.org/10.5281/zenodo.25198682)
 
 ---
 
