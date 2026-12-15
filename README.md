@@ -1,11 +1,19 @@
-# AgentWAF
+<p align="center">
+  <img src="docs/logo.svg" width="88" height="88" alt="AgentWAF Logo" />
+</p>
 
-**Sub-millisecond inline runtime firewall and OS sandbox for Model Context Protocol (MCP) AI agents.**
+<h1 align="center">AgentWAF</h1>
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Go Version](https://img.shields.io/badge/Go-1.23+-00ADD8.svg)](go.mod)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25198682.svg)](https://doi.org/10.5281/zenodo.25198682)
-[![Security Policy](https://img.shields.io/badge/Security-SECURITY.md-green.svg)](SECURITY.md)
+<p align="center">
+  <strong>Sub-millisecond inline runtime firewall and OS sandbox for Model Context Protocol (MCP) AI agents.</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0" /></a>
+  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.23+-00ADD8.svg" alt="Go 1.23+" /></a>
+  <a href="https://doi.org/10.5281/zenodo.25198682"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25198682.svg" alt="Zenodo DOI" /></a>
+  <a href="SECURITY.md"><img src="https://img.shields.io/badge/Security-SECURITY.md-green.svg" alt="Security Policy" /></a>
+</p>
 
 AgentWAF is a single-binary Go proxy that sits transparently between AI agents (Claude Code, Cursor, Codex, Windsurf) and both local (`stdio`) and remote (`Streamable HTTP / SSE`) MCP servers. It enforces deterministic runtime security in under 2 ms with zero LLM calls and zero changes to existing clients or MCP servers.
 
