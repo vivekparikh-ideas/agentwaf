@@ -22,11 +22,13 @@
 
 AgentWAF is a single-binary Go proxy that sits transparently between AI agents (Claude Code, Cursor, Codex, Windsurf) and both local (`stdio`) and remote (`Streamable HTTP / SSE`) MCP servers. It enforces deterministic runtime security in under 2 ms with zero LLM calls and zero changes to existing clients or MCP servers.
 
-![AgentWAF Two-Layer Architecture](docs/architecture.svg)
+![AgentWAF Without vs. With Prompt-Injection Workflow](docs/workflow.gif)
 
 ---
 
 ## How It Works (The Office Building Mental Model)
+
+![AgentWAF Two-Layer Architecture](docs/architecture.svg)
 
 Think of your laptop and connected MCP tools as a high-security office building:
 
