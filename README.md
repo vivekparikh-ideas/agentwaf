@@ -12,7 +12,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0" /></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.23+-00ADD8.svg" alt="Go 1.23+" /></a>
   <a href="https://doi.org/10.5281/zenodo.25198682"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25198682.svg" alt="Zenodo DOI" /></a>
+  <a href="https://vivekparikh-ideas.github.io/agentwaf/"><img src="https://img.shields.io/badge/Try-.mcp.json_Security_Grader-22c55e.svg" alt="MCP Config Security Grader" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/Security-SECURITY.md-green.svg" alt="Security Policy" /></a>
+</p>
+
+<p align="center">
+  <strong><a href="https://vivekparikh-ideas.github.io/agentwaf/">Grade your .mcp.json in 5 seconds (100% client-side, zero uploads) &rarr;</a></strong>
 </p>
 
 AgentWAF is a single-binary Go proxy that sits transparently between AI agents (Claude Code, Cursor, Codex, Windsurf) and both local (`stdio`) and remote (`Streamable HTTP / SSE`) MCP servers. It enforces deterministic runtime security in under 2 ms with zero LLM calls and zero changes to existing clients or MCP servers.
@@ -62,10 +67,16 @@ Sample output from the real firewall engine:
 
 ## Install
 
-### Option 1: Pre-Built Binary (GitHub Releases)
+### Option 1: Homebrew (macOS & Linux)
+```bash
+brew install vivekparikh-ideas/tap/agentwaf
+agentwaf demo
+```
+
+### Option 2: Pre-Built Binary (GitHub Releases)
 Download the latest macOS (`arm64` / `amd64`) or Linux (`amd64` / `arm64`) archive from the **Releases** page, verify against `checksums.txt`, and place `agentwaf` on your `PATH`.
 
-### Option 2: Build from Source (Go 1.23+)
+### Option 3: Build from Source (Go 1.23+)
 ```bash
 git clone https://github.com/vivekparikh-ideas/agentwaf.git
 cd agentwaf

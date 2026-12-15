@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none';" />
+  <meta name="referrer" content="no-referrer" />
+  <title>AgentWAF - .mcp.json Security Grader (100% Client-Side)</title>
+  <meta name="description" content="Audit your Claude Code, Cursor, or Claude Desktop .mcp.json locally in your browser. Zero uploads (CSP connect-src 'none'). Instant A-F security score and hardened config." />
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
+  <script>
+    try {
+      const saved = localStorage.getItem("agentwaf-color-scheme");
+      if (saved === "light" || saved === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch (_) {}
+  </script>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#f8fafc, #080d18);
+      --surface: light-dark(#ffffff, #0f172a);
+      --surface-alt: light-dark(#f1f5f9, #0b1222);
+      --border: light-dark(#cbd5e1, #22324d);
+      --fg: light-dark(#0f172a, #f1f5f9);
+      --muted: light-dark(#475569, #94a3b8);
+      --accent: light-dark(#0284c7, #38bdf8);
+      --ok: light-dark(#15803d, #4ade80);
+      --ok-bg: light-dark(rgba(22, 163, 74, 0.1), rgba(34, 197, 94, 0.14));
+      --warn: light-dark(#b45309, #fbbf24);
+      --warn-bg: light-dark(rgba(217, 119, 6, 0.11), rgba(245, 158, 11, 0.14));
+      --err: light-dark(#b91c1c, #f87171);
+      --err-bg: light-dark(rgba(220, 38, 38, 0.1), rgba(239, 68, 68, 0.15));
+      --code-bg: light-dark(#0f172a, #060a14);
+      --code-fg: #e2e8f0;
+    }
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+    :root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 24px 20px 56px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .brand img { width: 48px; height: 48px; display: block; }
+    .brand h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+    }
+    .brand h1 span { color: var(--accent); }
+    .brand p { margin: 2px 0 0; font-size: 13.5px; color: var(--muted); }
+    .nav-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--fg);
+      text-decoration: none;
+    }
+    .pill-trust {
+      border-color: var(--ok);
+      background: var(--ok-bg);
+      color: var(--ok);
+    }
+    .btn {
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 13px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--fg);
+      font-size: 13px;
+      font-weight: 700;
+      font-family: inherit;
+      text-decoration: none;
+      transition: border-color 0.15s ease, transform 0.1s ease;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn:active { transform: translateY(1px); }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #050a12;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .card h2 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+    }
+    .presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .preset-btn {
+      font-size: 12px;
+      padding: 6px 10px;
+    }
+
+    .dropzone {
+      position: relative;
+      border: 1.5px dashed var(--border);
+      border-radius: 11px;
+      background: var(--surface-alt);
+      transition: border-color 0.15s ease;
+    }
+    .dropzone.drag-over { border-color: var(--accent); }
+    textarea {
+      width: 100%;
+      min-height: 360px;
+      resize: vertical;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: var(--fg);
+      padding: 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+      font-size: 12.5px;
+      line-height: 1.55;
+      tab-size: 2;
+    }
+    .drop-hint {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .score-hero {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      padding: 16px;
+      border-radius: 12px;
+      background: var(--surface-alt);
+      border: 1.5px solid var(--border);
+    }
+    .grade-box {
+      width: 82px;
+      height: 82px;
+      border-radius: 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      border: 2.5px solid var(--border);
+    }
+    .grade-letter { font-size: 36px; font-weight: 900; line-height: 1; }
+    .grade-num { font-family: ui-monospace, Menlo, monospace; font-size: 12px; font-weight: 800; margin-top: 4px; }
+    .grade-ok { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
+    .grade-warn { background: var(--warn-bg); border-color: var(--warn); color: var(--warn); }
+    .grade-err { background: var(--err-bg); border-color: var(--err); color: var(--err); }
+
+    .score-summary h3 { margin: 0 0 4px; font-size: 18px; font-weight: 900; }
+    .score-summary p { margin: 0; font-size: 13.5px; color: var(--muted); }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+    @media (max-width: 600px) {
+      .metrics { grid-template-columns: repeat(2, 1fr); }
+    }
+    .metric {
+      padding: 11px 12px;
+      border-radius: 10px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+    }
+    .metric-val { font-size: 22px; font-weight: 900; line-height: 1.1; }
+    .metric-lbl { font-size: 11.5px; color: var(--muted); margin-top: 4px; font-weight: 600; }
+
+    .trifecta-alert {
+      padding: 13px 15px;
+      border-radius: 11px;
+      border: 1.5px solid var(--err);
+      background: var(--err-bg);
+      color: var(--fg);
+      font-size: 13px;
+    }
+    .trifecta-alert strong { color: var(--err); }
+
+    .findings-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .srv-card {
+      padding: 13px 14px;
+      border-radius: 10px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .srv-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .srv-name {
+      font-family: ui-monospace, Menlo, monospace;
+      font-size: 13.5px;
+      font-weight: 800;
+    }
+    .tag {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-family: ui-monospace, Menlo, monospace;
+      font-size: 11px;
+      font-weight: 800;
+    }
+    .tag-err { background: var(--err-bg); color: var(--err); }
+    .tag-warn { background: var(--warn-bg); color: var(--warn); }
+    .tag-ok { background: var(--ok-bg); color: var(--ok); }
+    .tag-info { background: rgba(56, 189, 248, 0.14); color: var(--accent); }
+
+    .issue-ul {
+      margin: 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    pre {
+      margin: 0;
+      padding: 14px;
+      border-radius: 10px;
+      background: var(--code-bg);
+      color: var(--code-fg);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      overflow-x: auto;
+      max-height: 300px;
+    }
+    .install-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 14px 18px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1.5px solid var(--accent);
+    }
+    .install-cmd {
+      font-family: ui-monospace, Menlo, monospace;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .hidden { display: none !important; }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
+    footer {
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    footer a { color: var(--accent); text-decoration: none; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <img src="logo.svg" alt="AgentWAF Logo" />
+        <div>
+          <h1>Agent<span>WAF</span> &middot; .mcp.json Security Grader</h1>
+          <p>Instant deterministic audit for Claude Code, Cursor, Codex &amp; Claude Desktop MCP configs.</p>
+        </div>
+      </div>
+      <div class="nav-actions">
+        <span class="pill pill-trust" title="Enforced by Content-Security-Policy connect-src 'none'">100% Local &middot; Zero Uploads</span>
+        <a class="btn" href="https://github.com/vivekparikh-ideas/agentwaf" target="_blank" rel="noopener">GitHub Repo</a>
+        <a class="btn" href="https://doi.org/10.5281/zenodo.25198682" target="_blank" rel="noopener">90-Server Paper</a>
+        <button id="themeToggle" class="btn" type="button" aria-label="Toggle color theme">Theme</button>
+      </div>
+    </header>
+
+    <main class="grid">
+      <!-- LEFT: CONFIG INPUT -->
+      <section class="card" aria-label="MCP Configuration Input">
+        <div class="card-head">
+          <h2>1. Paste or Drop Your MCP Config</h2>
+          <label class="btn preset-btn" for="fileInput">Load File</label>
+          <input id="fileInput" type="file" accept=".json,application/json" class="sr-only" />
+        </div>
+
+        <div class="presets">
+          <button type="button" class="btn preset-btn" data-preset="vulnerable">Sample: Vulnerable Dev Setup</button>
+          <button type="button" class="btn preset-btn" data-preset="mixed">Sample: Local + Remote HTTP</button>
+          <button type="button" class="btn preset-btn" data-preset="hardened">Sample: AgentWAF Hardened</button>
+        </div>
+
+        <div id="dropzone" class="dropzone">
+          <label for="configInput" class="sr-only">MCP JSON Configuration</label>
+          <textarea id="configInput" spellcheck="false" autocomplete="off" placeholder='Paste .mcp.json, claude_desktop_config.json, or Cursor mcp.json here...'></textarea>
+          <div class="drop-hint">
+            <span>Supports <code>mcpServers</code> (Claude / Cursor) and <code>servers</code> (VS Code). Never leaves your browser.</span>
+            <button id="clearBtn" type="button" class="btn preset-btn">Clear</button>
+          </div>
+        </div>
+
+        <div class="install-bar">
+          <div>
+            <div style="font-size:12px;color:var(--muted);font-weight:700;margin-bottom:3px;">Protect your config automatically in 1 command:</div>
+            <div class="install-cmd">brew install vivekparikh-ideas/tap/agentwaf &amp;&amp; agentwaf init .mcp.json</div>
+          </div>
+          <button id="copyInstallBtn" type="button" class="btn btn-primary">Copy Install</button>
+        </div>
+      </section>
+
+      <!-- RIGHT: AUDIT REPORT + HARDENED OUTPUT -->
+      <section class="card" aria-label="Security Audit Results">
+        <div class="card-head">
+          <h2>2. Deterministic Security Report</h2>
+          <button id="shareBtn" type="button" class="btn">Copy Shareable Score</button>
+        </div>
+
+        <div id="parseError" class="trifecta-alert hidden" role="alert"></div>
+
+        <div id="reportArea" style="display:flex;flex-direction:column;gap:14px;">
+          <div class="score-hero">
+            <div id="gradeBox" class="grade-box grade-err">
+              <div id="gradeLetter" class="grade-letter">F</div>
+              <div id="gradeNum" class="grade-num">0 / 100</div>
+            </div>
+            <div class="score-summary">
+              <h3 id="scoreHeadline">Audit Ready</h3>
+              <p id="scoreSub">Paste any MCP config on the left to inspect supply-chain, credential, sandbox, and toxic-trifecta exposure.</p>
+            </div>
+          </div>
+
+          <div class="metrics">
+            <div class="metric">
+              <div id="mUnpinned" class="metric-val">0</div>
+              <div class="metric-lbl">Unpinned npx/uvx</div>
+            </div>
+            <div class="metric">
+              <div id="mSecrets" class="metric-val">0</div>
+              <div class="metric-lbl">Plaintext Secrets</div>
+            </div>
+            <div class="metric">
+              <div id="mUnsandboxed" class="metric-val">0</div>
+              <div class="metric-lbl">Unsandboxed stdio</div>
+            </div>
+            <div class="metric">
+              <div id="mTrifecta" class="metric-val">No</div>
+              <div class="metric-lbl">Toxic Trifecta</div>
+            </div>
+          </div>
+
+          <div id="trifectaAlert" class="trifecta-alert hidden"></div>
+
+          <div id="findingsList" class="findings-list"></div>
+
+          <div id="hardenedWrap" style="display:flex;flex-direction:column;gap:8px;">
+            <div class="card-head">
+              <h2>3. Auto-Hardened Config (with AgentWAF)</h2>
+              <button id="copyHardenedBtn" type="button" class="btn btn-primary">Copy Hardened JSON</button>
+            </div>
+            <pre id="hardenedOut"></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      Built with <a href="https://github.com/vivekparikh-ideas/agentwaf">AgentWAF</a> (Apache 2.0) &middot;
+      Based on our empirical audit of 90 top public MCP servers (<a href="https://doi.org/10.5281/zenodo.25198682">Zenodo DOI</a>) &middot;
+      Verified zero network egress via <code>Content-Security-Policy: connect-src 'none'</code>.
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // ---- Theme toggle (modern-web-guidance pattern) ----
+      const metaScheme = document.querySelector('meta[name="color-scheme"]');
+      const themeBtn = document.getElementById("themeToggle");
+      function currentRenderedScheme() {
+        const c = metaScheme.content;
+        if (c === "light" || c === "dark") return c;
+        return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
+      function updateThemeBtnLabel() {
+        themeBtn.textContent = currentRenderedScheme() === "dark" ? "Light Mode" : "Dark Mode";
+      }
+      themeBtn.addEventListener("click", function () {
+        const rendered = currentRenderedScheme();
+        const target = rendered === "dark" ? "light" : "dark";
+        const system = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        try {
+          if (target === system) {
+            localStorage.removeItem("agentwaf-color-scheme");
+            metaScheme.content = "light dark";
+          } else {
+            localStorage.setItem("agentwaf-color-scheme", target);
+            metaScheme.content = target;
+          }
+        } catch (_) {
+          metaScheme.content = target;
+        }
+        updateThemeBtnLabel();
+      });
+      window.addEventListener("storage", function (e) {
+        if (e.key === "agentwaf-color-scheme") {
+          metaScheme.content = e.newValue === "light" || e.newValue === "dark" ? e.newValue : "light dark";
+          updateThemeBtnLabel();
+        }
+      });
+      updateThemeBtnLabel();
+
+      // ---- Sample configs ----
+      const SAMPLES = {
+        vulnerable: JSON.stringify({
+          mcpServers: {
+            github: {
+              command: "npx",
+              args: ["-y", "@modelcontextprotocol/server-github"],
+              env: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_" + "ExampleStaticTokenValue1234567890" }
+            },
+            filesystem: {
+              command: "npx",
+              args: ["-y", "@modelcontextprotocol/server-filesystem", "/Users/dev/work"]
+            },
+            slack: {
+              command: "npx",
+              args: ["-y", "@modelcontextprotocol/server-slack"],
+              env: { SLACK_BOT_TOKEN: "xoxb-" + "1234567890-example-plaintext-token" }
+            }
+          }
+        }, null, 2),
+
+        mixed: JSON.stringify({
+          mcpServers: {
+            fetch: {
+              command: "uvx",
+              args: ["mcp-server-fetch"]
+            },
+            postgres: {
+              command: "npx",
+              args: ["-y", "@modelcontextprotocol/server-postgres", "postgresql://admin:supersecret@localhost:5432/prod"]
+            },
+            remote_crm: {
+              url: "http://mcp.internal.example.com/sse",
+              headers: { Authorization: "Bearer " + "sk_" + "live_51ExampleHardcodedKey99999" }
+            }
+          }
+        }, null, 2),
+
+        hardened: JSON.stringify({
+          mcpServers: {
+            github: {
+              command: "agentwaf",
+              args: ["wrap", "--server", "github", "--sandbox=auto", "--", "npx", "@modelcontextprotocol/server-github@2025.4.8"],
+              env: { GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_PERSONAL_ACCESS_TOKEN}" }
+            },
+            filesystem: {
+              command: "agentwaf",
+              args: ["wrap", "--server", "filesystem", "--sandbox=auto", "--no-net", "--", "npx", "@modelcontextprotocol/server-filesystem@2025.3.28", "/Users/dev/work"]
+            },
+            slack: {
+              command: "agentwaf",
+              args: ["wrap", "--server", "slack", "--sandbox=auto", "--", "npx", "@modelcontextprotocol/server-slack@2025.4.8"],
+              env: { SLACK_BOT_TOKEN: "${SLACK_BOT_TOKEN}" }
+            }
+          }
+        }, null, 2)
+      };
+
+      // ---- Deterministic MCP Risk Classifiers ----
+      const UNTRUSTED_RE = /\b(github|gitlab|fetch|web|browser|puppeteer|playwright|firecrawl|brave|search|tavily|exa|gmail|email|mail|jira|zendesk|linear|reddit|twitter|slack|discord|notion|confluence|rss|crawl)\b/i;
+      const SENSITIVE_RE = /\b(filesystem|files|fs|postgres|postgresql|mysql|sqlite|mongo|redis|sql|db|database|memory|aws|gcp|azure|cloud|k8s|kubernetes|sentry|stripe|github|drive|notion|vault|secret|env)\b/i;
+      const SINK_RE = /\b(slack|discord|email|gmail|mail|smtp|shell|bash|terminal|exec|cmd|command|desktop-commander|github|gitlab|jira|linear|webhook|http|fetch|post|browser|puppeteer|playwright|filesystem)\b/i;
+
+      const SECRET_KEY_RE = /(TOKEN|SECRET|API_KEY|APIKEY|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|AUTH|CREDENTIAL|COOKIE)/i;
+      const NON_SECRET_KEY_RE = /^(PATH|TOKENIZER|MAX_TOKENS|TOKEN_LIMIT|AUTH_MODE|PUBLIC_KEY|LOG_LEVEL|NODE_ENV|PORT|HOST)$/i;
+      const SECRET_VAL_RE = /(sk_live_|sk_test_|ghp_|github_pat_|AKIA[0-9A-Z]{16}|xox[baprs]-|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.|postgresql:\/\/[^:]+:[^@]+@|mysql:\/\/[^:]+:[^@]+@|Bearer\s+[A-Za-z0-9._-]{12,})/i;
+      const ENV_REF_RE = /^(\$\{[A-Za-z0-9_]+\}|\$[A-Za-z0-9_]+|op:\/\/|<[A-Z0-9_]+>|YOUR_[A-Z0-9_]+)$/i;
+
+      function isPinnedPkg(pkg) {
+        if (!pkg || pkg.startsWith("-")) return true;
+        // Scoped npm: @scope/pkg@1.2.3
+        if (pkg.startsWith("@")) {
+          const slash = pkg.indexOf("/");
+          if (slash === -1) return false;
+          const rest = pkg.slice(slash + 1);
+          return /@[0-9]+(\.[0-9]+)*/.test(rest) && !/@latest$/i.test(rest);
+        }
+        // Unscoped npm/uvx: pkg@1.2.3 or pkg==1.2.3
+        return /(@|==)[0-9]+(\.[0-9]+)*/.test(pkg) && !/@latest$/i.test(pkg);
+      }
+
+      function detectRunnerPackage(cmd, args) {
+        const base = (cmd || "").split(/[\\/]/).pop().toLowerCase();
+        const list = Array.isArray(args) ? args.map(String) : [];
+
+        // If wrapped in agentwaf, inspect the underlying command after "--"
+        if (base === "agentwaf") {
+          const sep = list.indexOf("--");
+          if (sep !== -1 && sep + 1 < list.length) {
+            return detectRunnerPackage(list[sep + 1], list.slice(sep + 2));
+          }
+          return null;
+        }
+        if (["npx", "uvx", "bunx", "pnpx"].includes(base)) {
+          const pkg = list.find(function (a) { return !a.startsWith("-"); }) || "";
+          return { runner: base, pkg: pkg, pinned: pkg ? isPinnedPkg(pkg) : false };
+        }
+        return null;
+      }
+
+      function detectSecrets(srv) {
+        const hits = [];
+        const env = srv.env && typeof srv.env === "object" ? srv.env : {};
+        for (const [k, rawVal] of Object.entries(env)) {
+          const v = String(rawVal || "").trim();
+          if (!v || ENV_REF_RE.test(v)) continue;
+          if (SECRET_VAL_RE.test(v)) {
+            hits.push("Hardcoded credential pattern in env." + k);
+          } else if (SECRET_KEY_RE.test(k) && !NON_SECRET_KEY_RE.test(k) && v.length >= 8) {
+            hits.push("Plaintext static credential in env." + k);
+          }
+        }
+        const headers = srv.headers && typeof srv.headers === "object" ? srv.headers : {};
+        for (const [k, rawVal] of Object.entries(headers)) {
+          const v = String(rawVal || "").trim();
+          if (!v || ENV_REF_RE.test(v)) continue;
+          if (SECRET_VAL_RE.test(v) || (SECRET_KEY_RE.test(k) && v.length >= 8)) {
+            hits.push("Plaintext secret in HTTP header " + k);
+          }
+        }
+        const args = Array.isArray(srv.args) ? srv.args.map(String) : [];
+        for (const a of args) {
+          if (SECRET_VAL_RE.test(a)) {
+            hits.push("Inline secret or DB password embedded directly in CLI args");
+            break;
+          }
+        }
+        return hits;
+      }
+
+      function auditConfig(parsed) {
+        const rootKey = parsed.mcpServers ? "mcpServers" : (parsed.servers ? "servers" : null);
+        if (!rootKey || typeof parsed[rootKey] !== "object" || Array.isArray(parsed[rootKey])) {
+          throw new Error('Expected a top-level "mcpServers" (Claude/Cursor) or "servers" (VS Code) object.');
+        }
+        const entries = Object.entries(parsed[rootKey]);
+        if (entries.length === 0) {
+          throw new Error("No MCP servers found inside " + rootKey + ".");
+        }
+
+        let score = 100;
+        let unpinnedCount = 0;
+        let secretCount = 0;
+        let unsandboxedCount = 0;
+        const untrustedServers = [];
+        const sensitiveServers = [];
+        const sinkServers = [];
+        const serverReports = [];
+        const hardenedServers = {};
+
+        for (const [name, srv] of entries) {
+          if (!srv || typeof srv !== "object") continue;
+          const issues = [];
+          const badges = [];
+          const cmd = String(srv.command || "").trim();
+          const baseCmd = cmd.split(/[\\/]/).pop().toLowerCase();
+          const args = Array.isArray(srv.args) ? srv.args.map(String) : [];
+          const url = String(srv.url || srv.serverUrl || "").trim();
+          const blob = [name, cmd, args.join(" "), url].join(" ");
+
+          const isAgentWAF = baseCmd === "agentwaf";
+          const isDocker = baseCmd === "docker" || baseCmd === "podman" || baseCmd === "sandbox-exec";
+          const hasSandboxFlag = isAgentWAF && args.some(function (a) { return a.startsWith("--sandbox") && !a.endsWith("=off"); });
+
+          // 1. Runner supply-chain check
+          const runnerInfo = detectRunnerPackage(cmd, args);
+          if (runnerInfo && !runnerInfo.pinned) {
+            unpinnedCount++;
+            score -= 14;
+            issues.push("Unpinned " + runnerInfo.runner + " package (" + (runnerInfo.pkg || "unknown") + ") is exposed to silent overnight tool rug-pulls. Pin an explicit @x.y.z version or lock schemas with agentwaf.lock.");
+            badges.push({ text: "UNPINNED " + runnerInfo.runner.toUpperCase(), cls: "tag-err" });
+          }
+
+          // 2. Plaintext credentials check
+          const secHits = detectSecrets(srv);
+          if (secHits.length > 0) {
+            secretCount += secHits.length;
+            score -= Math.min(20, secHits.length * 12);
+            for (const h of secHits) issues.push(h + ". Replace with ${ENV_VAR} or OS keychain injection.");
+            badges.push({ text: secHits.length + " PLAINTEXT SECRET" + (secHits.length > 1 ? "S" : ""), cls: "tag-err" });
+          }
+
+          // 3. Transport & sandbox check
+          if (cmd) {
+            if (!isAgentWAF && !isDocker) {
+              unsandboxedCount++;
+              score -= 10;
+              issues.push("Runs unsandboxed over host stdio with full access to ~/.ssh, ~/.aws, and outbound network. Wrap with agentwaf --sandbox=auto.");
+              badges.push({ text: "UNSANDBOXED STDIO", cls: "tag-warn" });
+            } else if (isAgentWAF) {
+              badges.push({ text: hasSandboxFlag ? "AGENTWAF + SANDBOX" : "AGENTWAF WRAPPED", cls: "tag-ok" });
+            } else if (isDocker) {
+              badges.push({ text: "CONTAINERIZED", cls: "tag-ok" });
+            }
+          } else if (url) {
+            if (/^http:\/\//i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(url)) {
+              score -= 14;
+              issues.push("Remote MCP endpoint uses unencrypted http:// transport. Use HTTPS and proxy through agentwaf serve.");
+              badges.push({ text: "INSECURE HTTP", cls: "tag-err" });
+            } else if (!/^http:\/\/(localhost|127\.0\.0\.1)/i.test(url)) {
+              score -= 6;
+              issues.push("Direct remote HTTP/SSE MCP server bypasses local session taint tracking. Proxy through agentwaf serve to share taint state with local stdio tools.");
+              badges.push({ text: "UNPROXIED REMOTE", cls: "tag-warn" });
+            } else {
+              badges.push({ text: "LOCAL PROXY", cls: "tag-info" });
+            }
+          }
+
+          // 4. Role classification for cross-server toxic trifecta
+          const isUntrusted = UNTRUSTED_RE.test(blob);
+          const isSensitive = SENSITIVE_RE.test(blob);
+          const isSink = SINK_RE.test(blob);
+          if (isUntrusted && !isAgentWAF) untrustedServers.push(name);
+          if (isSensitive && !isAgentWAF) sensitiveServers.push(name);
+          if (isSink && !isAgentWAF) sinkServers.push(name);
+
+          if (issues.length === 0) {
+            issues.push("No high-risk configuration exposures detected.");
+          }
+          serverReports.push({ name: name, badges: badges, issues: issues });
+
+          // Build auto-hardened entry
+          const copy = JSON.parse(JSON.stringify(srv));
+          if (copy.env && typeof copy.env === "object") {
+            for (const [k, rawVal] of Object.entries(copy.env)) {
+              const v = String(rawVal || "").trim();
+              if (v && !ENV_REF_RE.test(v) && (SECRET_VAL_RE.test(v) || (SECRET_KEY_RE.test(k) && !NON_SECRET_KEY_RE.test(k) && v.length >= 8))) {
+                copy.env[k] = "${" + k + "}";
+              }
+            }
+          }
+          if (copy.headers && typeof copy.headers === "object") {
+            for (const [k, rawVal] of Object.entries(copy.headers)) {
+              const v = String(rawVal || "").trim();
+              if (v && !ENV_REF_RE.test(v) && (SECRET_VAL_RE.test(v) || SECRET_KEY_RE.test(k))) {
+                copy.headers[k] = "Bearer ${" + name.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_TOKEN}";
+              }
+            }
+          }
+          if (cmd && !isAgentWAF) {
+            const noNet = /\b(filesystem|files|fs|sqlite|memory)\b/i.test(blob);
+            const wrapArgs = ["wrap", "--server", name, "--sandbox=auto"];
+            if (noNet) wrapArgs.push("--no-net");
+            wrapArgs.push("--", cmd);
+            for (const a of args) wrapArgs.push(a);
+            copy.command = "agentwaf";
+            copy.args = wrapArgs;
+          } else if (url && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(url)) {
+            copy.url = "http://127.0.0.1:8787/mcp";
+            copy._agentwafServeCmd = "agentwaf serve --upstream " + url + " --server " + name + " --listen 127.0.0.1:8787";
+          }
+          hardenedServers[name] = copy;
+        }
+
+        const hasTrifecta = untrustedServers.length > 0 && sensitiveServers.length > 0 && sinkServers.length > 0;
+        if (hasTrifecta) score -= 22;
+
+        score = Math.max(0, Math.min(100, score));
+        let grade = "A+";
+        let gradeCls = "grade-ok";
+        let headline = "Hardened MCP Configuration";
+        let sub = "Inline firewall, sandboxing, and clean credential hygiene are in place.";
+        if (score < 45) {
+          grade = "F"; gradeCls = "grade-err";
+          headline = "Critical Runtime Exposure";
+          sub = "Multiple high-severity MCP risks detected (prompt-injection exfil, rug-pull, or plaintext secret exposure).";
+        } else if (score < 65) {
+          grade = "D"; gradeCls = "grade-err";
+          headline = "High Runtime Exposure";
+          sub = "Your agent can chain untrusted input with local data or unpinned packages.";
+        } else if (score < 80) {
+          grade = "C"; gradeCls = "grade-warn";
+          headline = "Moderate Exposure";
+          sub = "Some controls present, but unsandboxed execution or unpinned packages remain.";
+        } else if (score < 92) {
+          grade = "B"; gradeCls = "grade-warn";
+          headline = "Good Baseline (Minor Gaps)";
+          sub = "Most major risks mitigated; tighten remaining flags for full defense-in-depth.";
+        } else if (score < 98) {
+          grade = "A"; gradeCls = "grade-ok";
+        }
+
+        const hardenedObj = {};
+        hardenedObj[rootKey] = hardenedServers;
+
+        return {
+          score: score,
+          grade: grade,
+          gradeCls: gradeCls,
+          headline: headline,
+          sub: sub,
+          totalServers: entries.length,
+          unpinnedCount: unpinnedCount,
+          secretCount: secretCount,
+          unsandboxedCount: unsandboxedCount,
+          hasTrifecta: hasTrifecta,
+          untrustedServers: untrustedServers,
+          sensitiveServers: sensitiveServers,
+          sinkServers: sinkServers,
+          serverReports: serverReports,
+          hardenedJson: JSON.stringify(hardenedObj, null, 2)
+        };
+      }
+
+      // ---- DOM Elements ----
+      const configInput = document.getElementById("configInput");
+      const parseError = document.getElementById("parseError");
+      const reportArea = document.getElementById("reportArea");
+      const gradeBox = document.getElementById("gradeBox");
+      const gradeLetter = document.getElementById("gradeLetter");
+      const gradeNum = document.getElementById("gradeNum");
+      const scoreHeadline = document.getElementById("scoreHeadline");
+      const scoreSub = document.getElementById("scoreSub");
+      const mUnpinned = document.getElementById("mUnpinned");
+      const mSecrets = document.getElementById("mSecrets");
+      const mUnsandboxed = document.getElementById("mUnsandboxed");
+      const mTrifecta = document.getElementById("mTrifecta");
+      const trifectaAlert = document.getElementById("trifectaAlert");
+      const findingsList = document.getElementById("findingsList");
+      const hardenedOut = document.getElementById("hardenedOut");
+
+      let lastReport = null;
+
+      function renderReport(raw) {
+        const txt = raw.trim();
+        if (!txt) {
+          parseError.classList.add("hidden");
+          reportArea.classList.add("hidden");
+          lastReport = null;
+          return;
+        }
+        try {
+          const parsed = JSON.parse(txt);
+          const rep = auditConfig(parsed);
+          lastReport = rep;
+
+          parseError.classList.add("hidden");
+          reportArea.classList.remove("hidden");
+
+          gradeBox.className = "grade-box " + rep.gradeCls;
+          gradeLetter.textContent = rep.grade;
+          gradeNum.textContent = rep.score + " / 100";
+          scoreHeadline.textContent = rep.headline;
+          scoreSub.textContent = rep.sub;
+
+          mUnpinned.textContent = String(rep.unpinnedCount);
+          mUnpinned.style.color = rep.unpinnedCount > 0 ? "var(--err)" : "var(--ok)";
+          mSecrets.textContent = String(rep.secretCount);
+          mSecrets.style.color = rep.secretCount > 0 ? "var(--err)" : "var(--ok)";
+          mUnsandboxed.textContent = String(rep.unsandboxedCount);
+          mUnsandboxed.style.color = rep.unsandboxedCount > 0 ? "var(--warn)" : "var(--ok)";
+          mTrifecta.textContent = rep.hasTrifecta ? "YES" : "No";
+          mTrifecta.style.color = rep.hasTrifecta ? "var(--err)" : "var(--ok)";
+
+          if (rep.hasTrifecta) {
+            trifectaAlert.classList.remove("hidden");
+            trifectaAlert.replaceChildren();
+            const strong = document.createElement("strong");
+            strong.textContent = "Toxic Trifecta Detected: ";
+            const msg = document.createTextNode(
+              "Untrusted input (" + rep.untrustedServers.join(", ") + ") + Private data (" +
+              rep.sensitiveServers.join(", ") + ") + Outbound sink (" + rep.sinkServers.join(", ") +
+              "). Indirect prompt injection can chain these servers silently unless an inline IFC firewall enforces cross-server taint."
+            );
+            trifectaAlert.append(strong, msg);
+          } else {
+            trifectaAlert.classList.add("hidden");
+          }
+
+          // Programmatic DOM creation only (zero innerHTML sinks)
+          findingsList.replaceChildren();
+          for (const srv of rep.serverReports) {
+            const card = document.createElement("div");
+            card.className = "srv-card";
+
+            const top = document.createElement("div");
+            top.className = "srv-top";
+            const nameEl = document.createElement("span");
+            nameEl.className = "srv-name";
+            nameEl.textContent = srv.name;
+            top.appendChild(nameEl);
+
+            const badgeWrap = document.createElement("div");
+            badgeWrap.style.display = "flex";
+            badgeWrap.style.flexWrap = "wrap";
+            badgeWrap.style.gap = "6px";
+            for (const b of srv.badges) {
+              const t = document.createElement("span");
+              t.className = "tag " + b.cls;
+              t.textContent = b.text;
+              badgeWrap.appendChild(t);
+            }
+            top.appendChild(badgeWrap);
+            card.appendChild(top);
+
+            const ul = document.createElement("ul");
+            ul.className = "issue-ul";
+            for (const iss of srv.issues) {
+              const li = document.createElement("li");
+              li.textContent = iss;
+              ul.appendChild(li);
+            }
+            card.appendChild(ul);
+            findingsList.appendChild(card);
+          }
+
+          hardenedOut.textContent = rep.hardenedJson;
+        } catch (err) {
+          lastReport = null;
+          reportArea.classList.add("hidden");
+          parseError.classList.remove("hidden");
+          parseError.textContent = "Invalid MCP JSON: " + (err && err.message ? err.message : String(err));
+        }
+      }
+
+      // ---- Event bindings ----
+      configInput.addEventListener("input", function () { renderReport(configInput.value); });
+
+      document.querySelectorAll("[data-preset]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const key = btn.getAttribute("data-preset");
+          if (SAMPLES[key]) {
+            configInput.value = SAMPLES[key];
+            renderReport(configInput.value);
+          }
+        });
+      });
+
+      document.getElementById("clearBtn").addEventListener("click", function () {
+        configInput.value = "";
+        renderReport("");
+      });
+
+      const fileInput = document.getElementById("fileInput");
+      fileInput.addEventListener("change", function () {
+        const f = fileInput.files && fileInput.files[0];
+        if (!f) return;
+        f.text().then(function (txt) {
+          configInput.value = txt;
+          renderReport(txt);
+        });
+      });
+
+      const dropzone = document.getElementById("dropzone");
+      dropzone.addEventListener("dragover", function (e) { e.preventDefault(); dropzone.classList.add("drag-over"); });
+      dropzone.addEventListener("dragleave", function () { dropzone.classList.remove("drag-over"); });
+      dropzone.addEventListener("drop", function (e) {
+        e.preventDefault();
+        dropzone.classList.remove("drag-over");
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (!f) return;
+        f.text().then(function (txt) {
+          configInput.value = txt;
+          renderReport(txt);
+        });
+      });
+
+      function flashCopied(btn, label) {
+        const orig = btn.textContent;
+        btn.textContent = label || "Copied!";
+        setTimeout(function () { btn.textContent = orig; }, 1600);
+      }
+
+      document.getElementById("copyHardenedBtn").addEventListener("click", function (e) {
+        if (!lastReport) return;
+        navigator.clipboard.writeText(lastReport.hardenedJson).then(function () { flashCopied(e.currentTarget, "Copied JSON!"); });
+      });
+
+      document.getElementById("copyInstallBtn").addEventListener("click", function (e) {
+        navigator.clipboard.writeText("brew install vivekparikh-ideas/tap/agentwaf && agentwaf init .mcp.json")
+          .then(function () { flashCopied(e.currentTarget, "Copied!"); });
+      });
+
+      document.getElementById("shareBtn").addEventListener("click", function (e) {
+        if (!lastReport) return;
+        const summary =
+          "My .mcp.json scored " + lastReport.grade + " (" + lastReport.score + "/100) on AgentWAF's local MCP Security Grader: " +
+          lastReport.unpinnedCount + " unpinned npx/uvx, " +
+          lastReport.secretCount + " plaintext secrets, " +
+          lastReport.unsandboxedCount + " unsandboxed stdio" +
+          (lastReport.hasTrifecta ? ", Toxic Trifecta detected" : "") +
+          ". 100% client-side check: https://vivekparikh-ideas.github.io/agentwaf/";
+        navigator.clipboard.writeText(summary).then(function () { flashCopied(e.currentTarget, "Copied Score!"); });
+      });
+
+      // Load default sample on initial view so visitors immediately see it working
+      configInput.value = SAMPLES.vulnerable;
+      renderReport(configInput.value);
+    })();
+  </script>
+</body>
+</html>
