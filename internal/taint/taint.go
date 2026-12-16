@@ -111,10 +111,13 @@ func (e *Engine) saveLocked(st *SessionState) error {
 
 // CheckCall evaluates Information Flow Control rules BEFORE executing a tool call.
 // Rule IFC-EXFIL-01: If session holds BOTH UNTRUSTED and SENSITIVE labels,
-// any SINK tool call is blocked unless explicitly approved by a human.
+// any SINK tool call is blocked unless it matches a destination-scoped sink allowlist
+// or has an explicit one-time human approval.
 func (e *Engine) CheckCall(
 	pol *policy.Policy,
-	sessionID, server, tool, argsHash, argsSample string,
+	sessionID, server, tool string,
+	args map[string]any,
+	argsHash, argsSample string,
 ) (Decision, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -134,6 +137,17 @@ func (e *Engine) CheckCall(
 
 	if !(hasUntrusted && hasSensitive) {
 		return Decision{Allowed: true, TaintChain: formatChain(st.Chain)}, nil
+	}
+
+	// Destination-scoped sink allowlist: permits pre-trusted destinations (e.g. a
+	// specific repo/branch or internal channel) without clearing session taint.
+	if ruleName, ok := pol.MatchScopedSink(server, tool, args); ok {
+		return Decision{
+			Allowed:    true,
+			RuleID:     "IFC-SCOPED-ALLOW",
+			Reason:     fmt.Sprintf("Allowed by destination-scoped sink rule %q (session taint retained)", ruleName),
+			TaintChain: formatChain(st.Chain),
+		}, nil
 	}
 
 	// Check if a matching one-time human approval already exists

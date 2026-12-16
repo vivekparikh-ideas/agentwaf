@@ -2,6 +2,7 @@ package policy
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,16 @@ const (
 	RoleLocalSafe ToolRole = "LOCAL_SAFE"
 )
 
+// ScopedSinkRule allows a tainted session to invoke a specific SINK tool only when
+// every required destination argument matches an explicitly allowlisted value or glob.
+// Session taint is retained; any non-matching destination or other sink remains blocked.
+type ScopedSinkRule struct {
+	Name      string              `yaml:"name"`
+	Server    string              `yaml:"server"`     // optional exact server name or "*"
+	Tool      string              `yaml:"tool"`       // exact tool name or "*"
+	AllowArgs map[string][]string `yaml:"allow_args"` // ALL listed keys must be present and match
+}
+
 // Policy defines deterministic firewall rules enforced inline by AgentWAF.
 type Policy struct {
 	Version          string                `yaml:"version"`
@@ -32,6 +43,7 @@ type Policy struct {
 	DeniedPathGlobs  []string              `yaml:"denied_path_globs"`
 	DeniedArgRegexes []string              `yaml:"denied_arg_regexes"`
 	ToolRoles        map[string][]ToolRole `yaml:"tool_roles"`
+	ScopedSinks      []ScopedSinkRule      `yaml:"scoped_sinks"`
 }
 
 // Default returns safe, production-ready baseline rules covering common MCP servers.
@@ -166,6 +178,9 @@ func Load(path string) (*Policy, error) {
 	for k, roles := range userPol.ToolRoles {
 		pol.ToolRoles[strings.ToLower(k)] = roles
 	}
+	if len(userPol.ScopedSinks) > 0 {
+		pol.ScopedSinks = userPol.ScopedSinks
+	}
 	return pol, nil
 }
 
@@ -203,6 +218,193 @@ func (p *Policy) HasRole(serverName, toolName string, role ToolRole) bool {
 		}
 	}
 	return false
+}
+
+// MatchScopedSink returns (ruleName, true) if a SINK call under taint matches a
+// destination-scoped allowlist rule. Rules fail closed: AllowArgs must be non-empty,
+// every listed argument key must be present, and every canonicalized value must
+// satisfy at least one allowlisted exact value or safe wildcard pattern.
+func (p *Policy) MatchScopedSink(serverName, toolName string, args map[string]any) (string, bool) {
+	if len(p.ScopedSinks) == 0 || len(args) == 0 {
+		return "", false
+	}
+	for _, rule := range p.ScopedSinks {
+		if len(rule.AllowArgs) == 0 {
+			continue // fail closed: never allow unscoped wildcard sink bypass
+		}
+		if rule.Server != "" && rule.Server != "*" && !strings.EqualFold(rule.Server, serverName) {
+			continue
+		}
+		if rule.Tool == "" {
+			continue
+		}
+		if rule.Tool != "*" &&
+			!strings.EqualFold(rule.Tool, toolName) &&
+			!strings.EqualFold(rule.Tool, serverName+"."+toolName) {
+			continue
+		}
+
+		allMatched := true
+		for key, patterns := range rule.AllowArgs {
+			if len(patterns) == 0 {
+				allMatched = false
+				break
+			}
+			val, found := lookupArg(args, key)
+			if !found || !matchArgValue(val, patterns) {
+				allMatched = false
+				break
+			}
+		}
+		if allMatched {
+			name := strings.TrimSpace(rule.Name)
+			if name == "" {
+				name = serverName + "." + toolName
+			}
+			return name, true
+		}
+	}
+	return "", false
+}
+
+func lookupArg(args map[string]any, key string) (any, bool) {
+	if v, ok := args[key]; ok {
+		return v, true
+	}
+	for k, v := range args {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func matchArgValue(val any, patterns []string) bool {
+	switch v := val.(type) {
+	case string:
+		return matchSingleScopedValue(v, patterns)
+	case []string:
+		if len(v) == 0 {
+			return false
+		}
+		for _, elem := range v {
+			if !matchSingleScopedValue(elem, patterns) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		if len(v) == 0 {
+			return false
+		}
+		for _, elem := range v {
+			s, ok := elem.(string)
+			if !ok || !matchSingleScopedValue(s, patterns) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func canonicalizeScopedValue(raw string) (string, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return "", false
+	}
+	// Reject null bytes or ASCII control characters before and after decoding.
+	cur := raw
+	for i := 0; i < 3; i++ {
+		if hasControlChar(cur) {
+			return "", false
+		}
+		decoded, err := url.PathUnescape(cur)
+		if err != nil || decoded == cur {
+			break
+		}
+		cur = decoded
+	}
+	if hasControlChar(cur) {
+		return "", false
+	}
+	cur = strings.TrimSpace(cur)
+	if cur == "" {
+		return "", false
+	}
+	// Reject path traversal segments anywhere in destination values.
+	if strings.Contains(cur, "..") || strings.Contains(cur, "\\") {
+		return "", false
+	}
+	return cur, true
+}
+
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func matchSingleScopedValue(raw string, patterns []string) bool {
+	cand, ok := canonicalizeScopedValue(raw)
+	if !ok {
+		return false
+	}
+	lowCand := strings.ToLower(cand)
+	for _, pat := range patterns {
+		p := strings.TrimSpace(pat)
+		if p == "" {
+			continue
+		}
+		lowPat := strings.ToLower(p)
+		if !strings.Contains(lowPat, "*") {
+			if lowCand == lowPat {
+				return true
+			}
+			continue
+		}
+		// Reject delimiter/authority/query smuggling characters on wildcard globs
+		// unless explicitly present in the allowlisted pattern itself.
+		if strings.ContainsAny(lowCand, " \t?@") && !strings.ContainsAny(lowPat, " \t?@") {
+			continue
+		}
+		if strings.Contains(lowCand, "#") && !strings.Contains(lowPat, "#") {
+			continue
+		}
+		if wildcardMatch(lowPat, lowCand) {
+			return true
+		}
+	}
+	return false
+}
+
+// wildcardMatch matches '*' against zero or more characters in s.
+func wildcardMatch(pattern, s string) bool {
+	pIdx, sIdx := 0, 0
+	starIdx, matchIdx := -1, 0
+	for sIdx < len(s) {
+		if pIdx < len(pattern) && pattern[pIdx] == s[sIdx] {
+			pIdx++
+			sIdx++
+		} else if pIdx < len(pattern) && pattern[pIdx] == '*' {
+			starIdx = pIdx
+			matchIdx = sIdx
+			pIdx++
+		} else if starIdx != -1 {
+			pIdx = starIdx + 1
+			matchIdx++
+			sIdx = matchIdx
+		} else {
+			return false
+		}
+	}
+	for pIdx < len(pattern) && pattern[pIdx] == '*' {
+		pIdx++
+	}
+	return pIdx == len(pattern)
 }
 
 func containsAny(s string, subs ...string) bool {

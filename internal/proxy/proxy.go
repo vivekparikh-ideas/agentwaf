@@ -143,7 +143,8 @@ func (fw *Firewall) InspectClientRequest(raw []byte) ([]byte, []byte) {
 		argsSample = argsSample[:160] + "..."
 	}
 
-	dec, err := fw.Taint.CheckCall(fw.Policy, fw.SessionID, fw.Server, params.Name, argsHash, argsSample)
+	argsMap, _ := params.Arguments.(map[string]any)
+	dec, err := fw.Taint.CheckCall(fw.Policy, fw.SessionID, fw.Server, params.Name, argsMap, argsHash, argsSample)
 	if err != nil || !dec.Allowed {
 		elapsed := msSince(start)
 		_ = fw.Audit.Log(audit.Event{
@@ -159,6 +160,19 @@ func (fw *Firewall) InspectClientRequest(raw []byte) ([]byte, []byte) {
 			LatencyMS:  elapsed,
 		})
 		return nil, buildBlockResponse(msg.ID, dec.RuleID, params.Name, dec.Reason, dec.ApprovalID, dec.TaintChain, elapsed)
+	}
+	if dec.RuleID == "IFC-SCOPED-ALLOW" || dec.RuleID == "IFC-APPROVED" {
+		_ = fw.Audit.Log(audit.Event{
+			SessionID:  fw.SessionID,
+			Server:     fw.Server,
+			Method:     msg.Method,
+			Tool:       params.Name,
+			Decision:   "ALLOWED",
+			RuleID:     dec.RuleID,
+			Reason:     dec.Reason,
+			TaintChain: dec.TaintChain,
+			LatencyMS:  msSince(start),
+		})
 	}
 
 	if reqKey != "" {

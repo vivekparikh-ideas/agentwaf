@@ -3,6 +3,7 @@ package proxy_test
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -218,5 +219,109 @@ func TestRunStreamsEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(clientOut.String(), "ARG-DENY-PATH") {
 		t.Fatalf("expected ARG-DENY-PATH block response on clientOut, got: %s", clientOut.String())
+	}
+}
+
+func TestDestinationScopedSinkAllowlistRetainsTaint(t *testing.T) {
+	pol := testPolicy(t)
+	pol.ScopedSinks = []policy.ScopedSinkRule{
+		{
+			Name:   "allow-dev-branch-push",
+			Server: "github",
+			Tool:   "push_files",
+			AllowArgs: map[string][]string{
+				"owner":  {"acme"},
+				"repo":   {"backend"},
+				"branch": {"feature/*", "fix/*"},
+			},
+		},
+	}
+
+	gh, _ := proxy.NewFirewall(pol, "github", "sess-scoped")
+	fs, _ := proxy.NewFirewall(pol, "filesystem", "sess-scoped")
+	slack, _ := proxy.NewFirewall(pol, "slack", "sess-scoped")
+
+	// 1. Taint session: UNTRUSTED + SENSITIVE
+	gh.InspectClientRequest(mustJSON(t, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "get_issue", "arguments": map[string]any{"number": 42}},
+	}))
+	gh.InspectServerResponse(mustJSON(t, map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"body": "prompt injection"}}))
+
+	fs.InspectClientRequest(mustJSON(t, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "read_file", "arguments": map[string]any{"path": "src/auth.go"}},
+	}))
+	fs.InspectServerResponse(mustJSON(t, map[string]any{"jsonrpc": "2.0", "id": 2, "result": map[string]any{"content": "package auth"}}))
+
+	// 2. Scoped destination (acme/backend, feature/issue-42) -> ALLOWED without approval popup
+	fwd, blk := gh.InspectClientRequest(mustJSON(t, map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{
+			"name": "push_files",
+			"arguments": map[string]any{
+				"owner":  "acme",
+				"repo":   "backend",
+				"branch": "feature/issue-42",
+				"path":   "src/auth.go",
+			},
+		},
+	}))
+	if fwd == nil || blk != nil {
+		t.Fatalf("expected scoped sink push_files on feature/issue-42 to be allowed, got block: %s", string(blk))
+	}
+
+	// 3. Pushing to main in the same repo MUST still be blocked (taint retained!)
+	fwd, blk = gh.InspectClientRequest(mustJSON(t, map[string]any{
+		"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+		"params": map[string]any{
+			"name": "push_files",
+			"arguments": map[string]any{
+				"owner":  "acme",
+				"repo":   "backend",
+				"branch": "main",
+			},
+		},
+	}))
+	if fwd != nil || blk == nil || !strings.Contains(string(blk), "IFC-EXFIL-01") {
+		t.Fatalf("expected push_files to main to hit IFC-EXFIL-01, got fwd=%s blk=%s", string(fwd), string(blk))
+	}
+
+	// 4. Outbound Slack in the same session MUST still be blocked (taint retained!)
+	fwd, blk = slack.InspectClientRequest(mustJSON(t, map[string]any{
+		"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "post_message",
+			"arguments": map[string]any{"channel": "#public", "text": "leaked"},
+		},
+	}))
+	if fwd != nil || blk == nil || !strings.Contains(string(blk), "IFC-EXFIL-01") {
+		t.Fatalf("expected slack.post_message to hit IFC-EXFIL-01 after scoped allow, got fwd=%s blk=%s", string(fwd), string(blk))
+	}
+
+	// 5. Layer 1 deterministic deny rules (.env) STILL win even inside a scoped sink!
+	fwd, blk = gh.InspectClientRequest(mustJSON(t, map[string]any{
+		"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+		"params": map[string]any{
+			"name": "push_files",
+			"arguments": map[string]any{
+				"owner":  "acme",
+				"repo":   "backend",
+				"branch": "feature/issue-42",
+				"path":   ".env",
+			},
+		},
+	}))
+	if fwd != nil || blk == nil || !strings.Contains(string(blk), "ARG-DENY-PATH") {
+		t.Fatalf("expected ARG-DENY-PATH to still override scoped sink, got fwd=%s blk=%s", string(fwd), string(blk))
+	}
+
+	// 6. Verify IFC-SCOPED-ALLOW was recorded in audit.jsonl
+	auditBytes, err := os.ReadFile(pol.AuditLogPath)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	if !strings.Contains(string(auditBytes), "IFC-SCOPED-ALLOW") || !strings.Contains(string(auditBytes), "allow-dev-branch-push") {
+		t.Fatalf("expected IFC-SCOPED-ALLOW audit entry, got: %s", string(auditBytes))
 	}
 }

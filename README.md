@@ -135,6 +135,28 @@ agentwaf lock reset <server>  # Re-pin after verifying an intentional upstream u
 agentwaf tail -n 20           # View recent structured JSONL audit events (~/.agentwaf/audit.jsonl)
 ```
 
+### 4. Destination-Scoped Sink Allowlists (`agentwaf.yaml`)
+Reduce approval friction in long-lived tainted sessions without clearing session taint by allowlisting narrow, pre-trusted destinations (for example, pushing to a specific repo and feature branch while still blocking `main` or arbitrary Slack channels):
+
+```yaml
+version: "1"
+scoped_sinks:
+  - name: allow-dev-branch-push
+    server: github
+    tool: push_files
+    allow_args:
+      owner: ["my-org"]
+      repo: ["my-service"]
+      branch: ["feature/*", "fix/*"]
+  - name: allow-internal-sandbox-slack
+    server: slack
+    tool: post_message
+    allow_args:
+      channel: ["#dev-bot-sandbox"]
+```
+
+Pass `--policy ./agentwaf.yaml` to `agentwaf wrap` or `agentwaf serve`. Rules fail closed (all listed `allow_args` keys must be present, URL-decoded/canonicalized values reject `..` traversal and control characters, Layer 1 path/command deny rules always win, session taint is retained, and every scoped allow is logged to `audit.jsonl` as `IFC-SCOPED-ALLOW`).
+
 ---
 
 ## Verified Benchmark Summary
