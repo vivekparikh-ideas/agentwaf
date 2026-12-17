@@ -85,3 +85,45 @@ func TestMacOSSeatbeltBlocksDirectOSSecretRead(t *testing.T) {
 		t.Fatalf("secret leaked despite sandbox error: %s", out)
 	}
 }
+
+func TestBuildScrubbedEnvStripsAmbientCredentialsAndSSHAgent(t *testing.T) {
+	parent := []string{
+		"PATH=/usr/bin:/bin",
+		"HOME=/Users/dev",
+		"SSH_AUTH_SOCK=/tmp/com.apple.launchd.fake/Listeners",
+		"AWS_SECRET_ACCESS_KEY=super-secret-aws",
+		"AWS_SESSION_TOKEN=session-secret",
+		"GITHUB_TOKEN=ghp_should_be_stripped",
+		"ALLOWED_MCP_TOKEN=explicitly-allowed",
+		"MYAPP_ENV=staging",
+		"MYAPP_URL=https://internal.example.com",
+	}
+
+	scrubbed := sandbox.BuildScrubbedEnv(parent, []string{"ALLOWED_MCP_TOKEN", "MYAPP_*"})
+	joined := "\n" + strings.Join(scrubbed, "\n") + "\n"
+
+	for _, forbidden := range []string{"SSH_AUTH_SOCK=", "AWS_SECRET_ACCESS_KEY=", "AWS_SESSION_TOKEN=", "GITHUB_TOKEN="} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("ambient credential %q leaked into scrubbed env: %v", forbidden, scrubbed)
+		}
+	}
+	for _, required := range []string{"PATH=", "HOME=", "ALLOWED_MCP_TOKEN=explicitly-allowed", "MYAPP_ENV=staging", "MYAPP_URL=https://internal.example.com"} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("expected %q in scrubbed env, got: %v", required, scrubbed)
+		}
+	}
+
+	// Verify live subprocess sees zero scrubbed secrets
+	cmd := exec.Command("/bin/sh", "-c", "env")
+	cmd.Env = scrubbed
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("subprocess env failed: %v", err)
+	}
+	if strings.Contains(string(out), "SSH_AUTH_SOCK") || strings.Contains(string(out), "AWS_SECRET_ACCESS_KEY") {
+		t.Fatalf("live child subprocess received ambient credentials: %s", out)
+	}
+	if !strings.Contains(string(out), "ALLOWED_MCP_TOKEN=explicitly-allowed") {
+		t.Fatalf("live child subprocess missed explicit allowlisted token: %s", out)
+	}
+}

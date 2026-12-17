@@ -44,6 +44,11 @@ type Policy struct {
 	DeniedArgRegexes []string              `yaml:"denied_arg_regexes"`
 	ToolRoles        map[string][]ToolRole `yaml:"tool_roles"`
 	ScopedSinks      []ScopedSinkRule      `yaml:"scoped_sinks"`
+	RequireApproval  []string              `yaml:"require_approval"` // tools requiring 1-time approve even on clean sessions
+	ScrubEnv         bool                  `yaml:"scrub_env"`        // strip ambient shell credentials (SSH_AUTH_SOCK, AWS_*, etc.) on stdio spawn
+	EnvAllowlist     []string              `yaml:"env_allowlist"`    // explicit env var names/prefixes allowed when scrub_env is enabled
+	OTLPEndpoint     string                `yaml:"otlp_endpoint"`    // optional OTLP/HTTP logs endpoint (e.g. http://127.0.0.1:4318/v1/logs)
+	OTLPHeaders      map[string]string     `yaml:"otlp_headers"`     // optional headers for OTLP exporter (e.g. Authorization)
 }
 
 // Default returns safe, production-ready baseline rules covering common MCP servers.
@@ -181,6 +186,21 @@ func Load(path string) (*Policy, error) {
 	if len(userPol.ScopedSinks) > 0 {
 		pol.ScopedSinks = userPol.ScopedSinks
 	}
+	if len(userPol.RequireApproval) > 0 {
+		pol.RequireApproval = userPol.RequireApproval
+	}
+	if userPol.ScrubEnv {
+		pol.ScrubEnv = true
+	}
+	if len(userPol.EnvAllowlist) > 0 {
+		pol.EnvAllowlist = userPol.EnvAllowlist
+	}
+	if strings.TrimSpace(userPol.OTLPEndpoint) != "" {
+		pol.OTLPEndpoint = strings.TrimSpace(userPol.OTLPEndpoint)
+	}
+	if len(userPol.OTLPHeaders) > 0 {
+		pol.OTLPHeaders = userPol.OTLPHeaders
+	}
 	return pol, nil
 }
 
@@ -214,6 +234,27 @@ func (p *Policy) RolesForTool(serverName, toolName string) []ToolRole {
 func (p *Policy) HasRole(serverName, toolName string, role ToolRole) bool {
 	for _, r := range p.RolesForTool(serverName, toolName) {
 		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
+// RequiresApproval reports whether a specific server/tool requires explicit
+// one-time human approval even during a clean (untainted) session.
+func (p *Policy) RequiresApproval(serverName, toolName string) bool {
+	if len(p.RequireApproval) == 0 {
+		return false
+	}
+	full := strings.ToLower(serverName + "." + toolName)
+	short := strings.ToLower(toolName)
+	srvWild := strings.ToLower(serverName + ".*")
+	for _, raw := range p.RequireApproval {
+		entry := strings.ToLower(strings.TrimSpace(raw))
+		if entry == "" {
+			continue
+		}
+		if entry == full || entry == short || entry == srvWild || entry == "*" {
 			return true
 		}
 	}

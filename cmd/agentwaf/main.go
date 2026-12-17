@@ -17,11 +17,12 @@ import (
 	"agentwaf/internal/policy"
 	"agentwaf/internal/proxy"
 	"agentwaf/internal/sandbox"
+	"agentwaf/internal/scanner"
 	"agentwaf/internal/schemalock"
 	"agentwaf/internal/taint"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -36,6 +37,8 @@ func main() {
 		err = cmdWrap(os.Args[2:])
 	case "serve":
 		err = cmdServe(os.Args[2:])
+	case "audit":
+		err = cmdAudit(os.Args[2:])
 	case "status":
 		err = cmdStatus(os.Args[2:])
 	case "init":
@@ -70,7 +73,8 @@ func printUsage() {
 	fmt.Print(`AgentWAF — Inline Runtime Firewall for MCP AI Agents
 
 Usage:
-  agentwaf wrap [flags] -- <mcp-server-cmd> [args...]   Wrap a stdio MCP server (optional --sandbox)
+  agentwaf audit [paths...] [--json] [--fail-below N]   Scan local IDE MCP configs for security exposures
+  agentwaf wrap [flags] -- <mcp-server-cmd> [args...]   Wrap a stdio MCP server (--sandbox, --scrub-env)
   agentwaf serve --upstream <URL> [flags]               Run Streamable HTTP / SSE MCP reverse proxy
   agentwaf status                                       Show active sessions, taint labels & pinned tools
   agentwaf init <path-to-mcp.json>                      Auto-wrap servers in an MCP config file
@@ -101,6 +105,8 @@ func cmdWrap(args []string) error {
 	policyPath := fs.String("policy", ".agentwaf.yml", "Path to YAML policy file")
 	sbMode := fs.String("sandbox", "off", "OS process sandbox mode: off | auto | macos | docker")
 	noNet := fs.Bool("no-net", false, "Disable outbound OS networking inside sandboxed child server")
+	scrubEnv := fs.Bool("scrub-env", false, "Strip ambient shell credentials (SSH_AUTH_SOCK, AWS_*, etc.) before spawning child")
+	allowEnv := fs.String("allow-env", "", "Comma-separated env var names or PREFIX_* allowed when --scrub-env is active")
 	allowDir := fs.String("allow-dir", "", "Workspace directory to mount when --sandbox=docker")
 	dockerImg := fs.String("docker-image", "node:22-alpine", "Docker image when --sandbox=docker")
 	if err := fs.Parse(args[:dashIdx]); err != nil {
@@ -131,11 +137,21 @@ func cmdWrap(args []string) error {
 	if err != nil {
 		return err
 	}
+	var envAllow []string
+	if strings.TrimSpace(*allowEnv) != "" {
+		for _, part := range strings.Split(*allowEnv, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				envAllow = append(envAllow, p)
+			}
+		}
+	}
 	sbCfg := sandbox.Config{
-		Mode:        sandbox.Mode(strings.ToLower(*sbMode)),
-		NoNetwork:   *noNet,
-		AllowDir:    *allowDir,
-		DockerImage: *dockerImg,
+		Mode:         sandbox.Mode(strings.ToLower(*sbMode)),
+		NoNetwork:    *noNet,
+		ScrubEnv:     *scrubEnv,
+		EnvAllowlist: envAllow,
+		AllowDir:     *allowDir,
+		DockerImage:  *dockerImg,
 	}
 	return fw.WrapCommandWithSandbox(sbCfg, upstreamCmd, upstreamArgs)
 }
@@ -414,6 +430,95 @@ func cmdTail(args []string) error {
 	}
 	for _, ln := range lines[start:] {
 		fmt.Println(ln)
+	}
+	return nil
+}
+
+func cmdAudit(args []string) error {
+	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
+	jsonOut := fs.Bool("json", false, "Output audit results as JSON (CI-friendly)")
+	failBelow := fs.Int("fail-below", 0, "Exit non-zero if any audited config scores below this threshold (0 = disabled)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	paths := fs.Args()
+	autoDiscovered := false
+	if len(paths) == 0 {
+		autoDiscovered = true
+		paths = scanner.DiscoverDefaultConfigs()
+		if len(paths) == 0 {
+			fmt.Println("AgentWAF Audit: No local MCP config files found (.mcp.json, Cursor, Claude Desktop, Windsurf).")
+			fmt.Println("Pass an explicit path instead: agentwaf audit path/to/.mcp.json")
+			return nil
+		}
+	}
+
+	var reports []*scanner.ConfigReport
+	for _, p := range paths {
+		rep, err := scanner.AuditFile(p)
+		if err != nil {
+			if autoDiscovered {
+				// Skip files like ~/.claude.json that exist for IDE state but have no mcpServers key.
+				continue
+			}
+			return err
+		}
+		reports = append(reports, rep)
+	}
+
+	if len(reports) == 0 {
+		fmt.Println("AgentWAF Audit: Found local config file(s), but none contained an \"mcpServers\" or \"servers\" block.")
+		return nil
+	}
+
+	if *jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(reports); err != nil {
+			return err
+		}
+	} else {
+		fmt.Printf("AgentWAF v%s Local MCP Security Audit\n", version)
+		fmt.Println("======================================================================")
+		for _, rep := range reports {
+			trifecta := "NO"
+			if rep.HasToxicTrifecta {
+				trifecta = fmt.Sprintf("YES (untrusted=%s + sensitive=%s + sink=%s)",
+					strings.Join(rep.UntrustedServers, ","),
+					strings.Join(rep.SensitiveServers, ","),
+					strings.Join(rep.SinkServers, ","),
+				)
+			}
+			fmt.Printf("\nFile:   %s\n", rep.Path)
+			fmt.Printf("Score:  %d / 100  (Grade: %s)  |  Servers: %d\n", rep.Score, rep.Grade, rep.TotalServers)
+			fmt.Printf("Risks:  Unpinned npx/uvx=%d  |  Plaintext Secrets=%d  |  Unsandboxed stdio=%d\n",
+				rep.UnpinnedCount, rep.PlaintextSecrets, rep.UnsandboxedStdio)
+			fmt.Printf("Toxic Trifecta: %s\n", trifecta)
+			for _, srv := range rep.Servers {
+				badgeStr := ""
+				if len(srv.Badges) > 0 {
+					badgeStr = " [" + strings.Join(srv.Badges, ", ") + "]"
+				}
+				fmt.Printf("  - %s%s\n", srv.Name, badgeStr)
+				for _, iss := range srv.Issues {
+					fmt.Printf("      * %s\n", iss)
+				}
+			}
+			if rep.Score < 92 {
+				fmt.Printf("  Fix:  agentwaf init %s\n", rep.Path)
+			}
+		}
+		fmt.Println("\n======================================================================")
+		fmt.Println("Tip: Browser-local grader -> https://vivekparikh-ideas.github.io/agentwaf/")
+	}
+
+	if *failBelow > 0 {
+		for _, rep := range reports {
+			if rep.Score < *failBelow {
+				return fmt.Errorf("%s scored %d/100 (below --fail-below %d)", rep.Path, rep.Score, *failBelow)
+			}
+		}
 	}
 	return nil
 }

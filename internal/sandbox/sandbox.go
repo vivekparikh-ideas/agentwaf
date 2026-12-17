@@ -21,11 +21,78 @@ const (
 
 // Config configures sandbox isolation for an upstream stdio MCP server.
 type Config struct {
-	Mode        Mode
-	NoNetwork   bool     // Block all outbound OS network sockets from the child server
-	AllowDir    string   // Workspace directory allowed for container mount (docker mode)
-	DockerImage string   // Container image for docker sandbox mode (default: node:22-alpine)
-	DeniedPaths []string // Sensitive host directories blocked at the OS layer (macOS Seatbelt)
+	Mode         Mode
+	NoNetwork    bool     // Block all outbound OS network sockets from the child server
+	ScrubEnv     bool     // Strip inherited ambient shell credentials (SSH_AUTH_SOCK, AWS_*, etc.)
+	EnvAllowlist []string // Explicit env var names or PREFIX_* globs allowed when ScrubEnv is true
+	AllowDir     string   // Workspace directory allowed for container mount (docker mode)
+	DockerImage  string   // Container image for docker sandbox mode (default: node:22-alpine)
+	DeniedPaths  []string // Sensitive host directories blocked at the OS layer (macOS Seatbelt)
+}
+
+// baselineSafeEnvKeys lists minimal non-secret OS runtime variables needed by
+// Node, Python, and Go MCP servers while excluding SSH_AUTH_SOCK and cloud/API tokens.
+var baselineSafeEnvKeys = map[string]bool{
+	"PATH":            true,
+	"HOME":            true,
+	"USER":            true,
+	"LOGNAME":         true,
+	"SHELL":           true,
+	"TMPDIR":          true,
+	"TEMP":            true,
+	"TMP":             true,
+	"LANG":            true,
+	"LC_ALL":          true,
+	"LC_CTYPE":        true,
+	"TERM":            true,
+	"XDG_CACHE_HOME":  true,
+	"XDG_CONFIG_HOME": true,
+	"XDG_DATA_HOME":   true,
+	"NODE_ENV":        true,
+	"NO_COLOR":        true,
+	"SSL_CERT_FILE":   true,
+	"SSL_CERT_DIR":    true,
+}
+
+// BuildScrubbedEnv filters parentEnv down to minimal runtime variables plus
+// explicitly allowlisted keys (exact name or PREFIX_*), stripping ambient
+// credentials such as SSH_AUTH_SOCK, AWS_*, GITHUB_TOKEN, NPM_TOKEN, etc.
+func BuildScrubbedEnv(parentEnv []string, allowlist []string) []string {
+	var cleanAllow []string
+	for _, a := range allowlist {
+		s := strings.TrimSpace(a)
+		if s != "" {
+			cleanAllow = append(cleanAllow, s)
+		}
+	}
+	out := make([]string, 0, len(baselineSafeEnvKeys)+len(cleanAllow))
+	for _, kv := range parentEnv {
+		eq := strings.IndexByte(kv, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := kv[:eq]
+		if baselineSafeEnvKeys[strings.ToUpper(key)] || matchesEnvAllowlist(key, cleanAllow) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+func matchesEnvAllowlist(key string, allowlist []string) bool {
+	for _, pat := range allowlist {
+		if strings.HasSuffix(pat, "*") {
+			prefix := strings.TrimSuffix(pat, "*")
+			if prefix != "" && strings.HasPrefix(strings.ToUpper(key), strings.ToUpper(prefix)) {
+				return true
+			}
+			continue
+		}
+		if strings.EqualFold(key, pat) {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultSensitiveHostPaths lists high-value user credential directories blocked at OS level.

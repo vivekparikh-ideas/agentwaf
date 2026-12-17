@@ -325,3 +325,61 @@ func TestDestinationScopedSinkAllowlistRetainsTaint(t *testing.T) {
 		t.Fatalf("expected IFC-SCOPED-ALLOW audit entry, got: %s", string(auditBytes))
 	}
 }
+
+func TestRequireApprovalEnforcedOnCleanSession(t *testing.T) {
+	pol := testPolicy(t)
+	pol.RequireApproval = []string{"postgres.execute_sql", "ssh.run_command"}
+
+	pg, _ := proxy.NewFirewall(pol, "postgres", "sess-clean-prod")
+
+	// 1. Read-only query on clean session -> ALLOWED silently
+	fwd, blk := pg.InspectClientRequest(mustJSON(t, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "read_query", "arguments": map[string]any{"sql": "SELECT count(*) FROM orders"}},
+	}))
+	if fwd == nil || blk != nil {
+		t.Fatalf("expected read_query on clean session to be allowed, got block: %s", string(blk))
+	}
+
+	// 2. Destructive SQL on clean session -> HARD BLOCKED by Layer 1 (cannot be approved)
+	fwd, blk = pg.InspectClientRequest(mustJSON(t, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "execute_sql", "arguments": map[string]any{"sql": "DROP TABLE orders"}},
+	}))
+	if fwd != nil || blk == nil || !strings.Contains(string(blk), "ARG-DENY-PATTERN") {
+		t.Fatalf("expected DROP TABLE to hit ARG-DENY-PATTERN, got fwd=%s blk=%s", string(fwd), string(blk))
+	}
+
+	// 3. Valid prod write on CLEAN (untainted) session -> PAUSED by REQUIRE-APPROVAL-01
+	writeReq := mustJSON(t, map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{"name": "execute_sql", "arguments": map[string]any{"sql": "UPDATE orders SET status='shipped' WHERE id=42"}},
+	})
+	fwd, blk = pg.InspectClientRequest(writeReq)
+	if fwd != nil || blk == nil || !strings.Contains(string(blk), "REQUIRE-APPROVAL-01") {
+		t.Fatalf("expected clean-session prod write to hit REQUIRE-APPROVAL-01, got fwd=%s blk=%s", string(fwd), string(blk))
+	}
+
+	// 4. Extract req_xxxx approval ID and approve once
+	idx := strings.Index(string(blk), "agentwaf approve req_")
+	if idx == -1 {
+		t.Fatalf("missing approval command in block response: %s", string(blk))
+	}
+	reqID := strings.Fields(string(blk)[idx+len("agentwaf approve "):])[0]
+	reqID = strings.TrimRight(reqID, `"`+"'`.,)")
+	if _, err := pg.Taint.Approve(reqID); err != nil {
+		t.Fatalf("Approve(%s) failed: %v", reqID, err)
+	}
+
+	// 5. Exact retry -> ALLOWED once
+	fwd, blk = pg.InspectClientRequest(writeReq)
+	if fwd == nil || blk != nil {
+		t.Fatalf("expected approved prod write to pass once, got block: %s", string(blk))
+	}
+
+	// 6. Second retry (token consumed) -> RE-BLOCKED
+	fwd, blk = pg.InspectClientRequest(writeReq)
+	if fwd != nil || blk == nil || !strings.Contains(string(blk), "REQUIRE-APPROVAL-01") {
+		t.Fatalf("expected second retry after token consumption to re-block, got fwd=%s blk=%s", string(fwd), string(blk))
+	}
+}

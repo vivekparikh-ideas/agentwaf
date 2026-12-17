@@ -17,7 +17,9 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://vivekparikh-ideas.github.io/agentwaf/">Grade your .mcp.json in 5 seconds (100% client-side, zero uploads) &rarr;</a></strong>
+  <strong><a href="https://vivekparikh-ideas.github.io/agentwaf/">Grade your .mcp.json in 5 seconds (100% client-side) &rarr;</a></strong>
+  &nbsp;&middot;&nbsp;
+  <strong><a href="docs/MCP_SECURITY_CHECKLIST.md">7-Point MCP Security Checklist &rarr;</a></strong>
 </p>
 
 AgentWAF is a single-binary Go proxy that sits transparently between AI agents (Claude Code, Cursor, Codex, Windsurf) and both local (`stdio`) and remote (`Streamable HTTP / SSE`) MCP servers. It enforces deterministic runtime security in under 2 ms with zero LLM calls and zero changes to existing clients or MCP servers.
@@ -72,7 +74,8 @@ Sample output from the real firewall engine:
 ### Option 1: Homebrew (macOS & Linux)
 ```bash
 brew install vivekparikh-ideas/tap/agentwaf
-agentwaf demo
+agentwaf audit   # Scan your local IDE MCP configs in 1 second
+agentwaf demo    # Watch live prompt-injection & rug-pull blocks
 ```
 
 ### Option 2: Pre-Built Binary (GitHub Releases)
@@ -127,19 +130,31 @@ Point your MCP client at `http://127.0.0.1:8787` (health probe available at `GET
 
 ### 3. Everyday Operator Commands
 ```bash
+agentwaf audit                # Scan local IDE MCP configs (Claude Code/Desktop, Cursor, Windsurf) for risks
 agentwaf status               # Active sessions, taint chains, pending approvals, sandbox mode & audit totals
-agentwaf approve <req_id>     # One-time approval for a quarantined outbound sink call (cannot be replayed)
+agentwaf approve <req_id>     # One-time approval for a quarantined tool call (cannot be replayed)
 agentwaf reset                # Clear taint labels for the default session
 agentwaf lock list            # Inspect pinned SHA-256 tool schema fingerprints
 agentwaf lock reset <server>  # Re-pin after verifying an intentional upstream upgrade
 agentwaf tail -n 20           # View recent structured JSONL audit events (~/.agentwaf/audit.jsonl)
 ```
 
-### 4. Destination-Scoped Sink Allowlists (`agentwaf.yaml`)
-Reduce approval friction in long-lived tainted sessions without clearing session taint by allowlisting narrow, pre-trusted destinations (for example, pushing to a specific repo and feature branch while still blocking `main` or arbitrary Slack channels):
+### 4. Policy Controls (`agentwaf.yaml`): Scoped Sinks, Prod Approvals, Env Scrubbing & OpenTelemetry
+Pass `--policy ./agentwaf.yaml` to `agentwaf wrap` or `agentwaf serve` (or pass `--scrub-env --allow-env MY_TOKEN` on CLI):
 
 ```yaml
 version: "1"
+
+# Strip inherited shell credentials (SSH_AUTH_SOCK, AWS_*, etc.) before spawning stdio children
+scrub_env: true
+env_allowlist: ["GITHUB_PERSONAL_ACCESS_TOKEN", "SLACK_BOT_TOKEN"]
+
+# Require one-time `agentwaf approve` even on CLEAN (untainted) sessions for prod tools
+require_approval:
+  - "postgres.execute_sql"
+  - "ssh.run_command"
+
+# Allow narrow pre-trusted destinations under taint without clearing session taint
 scoped_sinks:
   - name: allow-dev-branch-push
     server: github
@@ -153,9 +168,14 @@ scoped_sinks:
     tool: post_message
     allow_args:
       channel: ["#dev-bot-sandbox"]
+
+# Optional async OpenTelemetry OTLP/HTTP log export (Parseable, Loki, Datadog, SIEMs)
+otlp_endpoint: "http://127.0.0.1:4318/v1/logs"
+otlp_headers:
+  Authorization: "Bearer ${OTLP_TOKEN}"
 ```
 
-Pass `--policy ./agentwaf.yaml` to `agentwaf wrap` or `agentwaf serve`. Rules fail closed (all listed `allow_args` keys must be present, URL-decoded/canonicalized values reject `..` traversal and control characters, Layer 1 path/command deny rules always win, session taint is retained, and every scoped allow is logged to `audit.jsonl` as `IFC-SCOPED-ALLOW`).
+All rules fail closed: `scoped_sinks` canonicalizes/URL-decodes arguments and rejects `..` traversal or control characters while retaining session taint; Layer 1 path/command deny rules always execute first; OTLP export runs asynchronously with bounded concurrency and fails open on telemetry errors so inline latency stays under 1 ms.
 
 ---
 

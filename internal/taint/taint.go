@@ -127,6 +127,45 @@ func (e *Engine) CheckCall(
 		return Decision{Allowed: false, RuleID: "IFC-ERR", Reason: err.Error()}, err
 	}
 
+	// Rule REQUIRE-APPROVAL-01: Unconditional per-tool human approval gate
+	// (enforced even during clean/untainted sessions for production write/exec tools).
+	if pol.RequiresApproval(server, tool) {
+		for id, ap := range st.Approvals {
+			if ap.Approved && ap.Server == server && ap.Tool == tool && ap.ArgsHash == argsHash {
+				delete(st.Approvals, id) // consume one-time approval
+				_ = e.saveLocked(st)
+				return Decision{
+					Allowed:    true,
+					RuleID:     "APPROVAL-GRANTED",
+					Reason:     fmt.Sprintf("Approved via human token %s (require_approval policy)", id),
+					TaintChain: formatChain(st.Chain),
+				}, nil
+			}
+		}
+		reqID := "req_" + randomHex(4)
+		st.Approvals[reqID] = PendingApproval{
+			ID:         reqID,
+			SessionID:  sessionID,
+			Server:     server,
+			Tool:       tool,
+			ArgsHash:   argsHash,
+			ArgsSample: argsSample,
+			Approved:   false,
+			CreatedAt:  time.Now().UTC().Format(time.RFC3339),
+		}
+		_ = e.saveLocked(st)
+		return Decision{
+			Allowed:    false,
+			RuleID:     "REQUIRE-APPROVAL-01",
+			ApprovalID: reqID,
+			TaintChain: formatChain(st.Chain),
+			Reason: fmt.Sprintf(
+				"Tool %s.%s requires explicit human approval by policy (even on clean sessions); run `agentwaf approve %s` to allow this exact call once",
+				server, tool, reqID,
+			),
+		}, nil
+	}
+
 	isSink := pol.HasRole(server, tool, policy.RoleSink)
 	if !pol.BlockTaintedSink || !isSink {
 		return Decision{Allowed: true, TaintChain: formatChain(st.Chain)}, nil

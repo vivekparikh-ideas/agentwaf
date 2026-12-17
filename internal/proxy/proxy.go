@@ -82,7 +82,7 @@ func NewFirewall(pol *policy.Policy, serverName, sessionID string) (*Firewall, e
 		Policy:    pol,
 		Lockfile:  lf,
 		Taint:     taint.NewEngine(pol.SessionStateDir),
-		Audit:     audit.NewLogger(pol.AuditLogPath),
+		Audit:     audit.NewLoggerWithOTLP(pol.AuditLogPath, pol.OTLPEndpoint, pol.OTLPHeaders),
 		Server:    serverName,
 		SessionID: sessionID,
 		inflight:  make(map[string]inflightReq),
@@ -161,7 +161,7 @@ func (fw *Firewall) InspectClientRequest(raw []byte) ([]byte, []byte) {
 		})
 		return nil, buildBlockResponse(msg.ID, dec.RuleID, params.Name, dec.Reason, dec.ApprovalID, dec.TaintChain, elapsed)
 	}
-	if dec.RuleID == "IFC-SCOPED-ALLOW" || dec.RuleID == "IFC-APPROVED" {
+	if dec.RuleID == "IFC-SCOPED-ALLOW" || dec.RuleID == "IFC-APPROVED" || dec.RuleID == "APPROVAL-GRANTED" {
 		_ = fw.Audit.Log(audit.Event{
 			SessionID:  fw.SessionID,
 			Server:     fw.Server,
@@ -300,6 +300,11 @@ func (fw *Firewall) WrapCommandWithSandbox(sbCfg sandbox.Config, command string,
 
 	cmd := exec.Command(execCmd, execArgs...)
 	cmd.Stderr = os.Stderr
+	if sbCfg.ScrubEnv || fw.Policy.ScrubEnv {
+		allow := append([]string{}, fw.Policy.EnvAllowlist...)
+		allow = append(allow, sbCfg.EnvAllowlist...)
+		cmd.Env = sandbox.BuildScrubbedEnv(os.Environ(), allow)
+	}
 
 	upstreamIn, err := cmd.StdinPipe()
 	if err != nil {
