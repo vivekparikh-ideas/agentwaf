@@ -22,7 +22,7 @@ import (
 	"agentwaf/internal/taint"
 )
 
-const version = "0.4.0"
+const version = "0.4.1"
 
 func main() {
 	if len(os.Args) < 2 {

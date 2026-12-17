@@ -20,6 +20,8 @@
   <strong><a href="https://vivekparikh-ideas.github.io/agentwaf/">Grade your .mcp.json in 5 seconds (100% client-side) &rarr;</a></strong>
   &nbsp;&middot;&nbsp;
   <strong><a href="docs/MCP_SECURITY_CHECKLIST.md">7-Point MCP Security Checklist &rarr;</a></strong>
+  &nbsp;&middot;&nbsp;
+  <strong><a href="docs/OWASP_AGENTIC_MAPPING.md">OWASP Agentic Top 10 Mapping &rarr;</a></strong>
 </p>
 
 AgentWAF is a single-binary Go proxy that sits transparently between AI agents (Claude Code, Cursor, Codex, Windsurf) and both local (`stdio`) and remote (`Streamable HTTP / SSE`) MCP servers. It enforces deterministic runtime security in under 2 ms with zero LLM calls and zero changes to existing clients or MCP servers.
@@ -35,7 +37,7 @@ AgentWAF is a single-binary Go proxy that sits transparently between AI agents (
 Think of your laptop and connected MCP tools as a high-security office building:
 
 - **Your AI Agent = A Brilliant, Gullible Intern.** Fast at reading code and calling tools, but obeys untrusted instructions hidden inside public GitHub issues, web pages, or emails.
-- **Layer 1a (`agentwaf wrap`, local `stdio`) = The Front Desk Guard.** Inspects every local JSON-RPC request and response. Blocks `.env`, `~/.ssh`, `~/.aws`, symlinks, URL-encoded path traversal, shell pipes, and destructive SQL/shell commands, pins tool schemas with SHA-256 (`agentwaf.lock`) against overnight rug-pulls, and scrubs leaked API keys from tool outputs.
+- **Layer 1a (`agentwaf wrap`, local `stdio`) = The Front Desk Guard.** Inspects every local JSON-RPC request and response. Blocks `.env`, `~/.ssh`, `~/.aws`, symlinks, URL-encoded path traversal, shell pipes, and destructive SQL/shell commands, pins tool schemas with SHA-256 (`agentwaf.lock`) against overnight and mid-session (`notifications/tools/list_changed`) rug-pulls, and scrubs leaked API keys from tool outputs.
 - **Layer 1b (`agentwaf serve`, remote HTTP/SSE) = The Loading Dock Guard + Conveyor Belt X-Ray.** Proxies remote HTTP endpoints and scans live `text/event-stream` (SSE) frames inline. Shares session taint state with the Front Desk Guard (`~/.agentwaf/sessions/`), like a shared walkie-talkie: taint from a local `stdio` GitHub issue blocks exfiltration over a remote HTTP Slack server.
 - **Layer 2 (`--sandbox=auto --no-net`) = A Locked Glass Room + Signal Jammer.** Even if a compromised third-party `npx -y` package ignores MCP JSON-RPC and tries to read `~/.ssh/id_rsa` or open a raw TCP socket directly from Node/Python, macOS Seatbelt (`sandbox-exec`) or hardened Docker (`--cap-drop=ALL`, `--network=none`) blocks it at the OS kernel.
 

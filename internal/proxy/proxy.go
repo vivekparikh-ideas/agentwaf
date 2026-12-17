@@ -62,8 +62,9 @@ type Firewall struct {
 	Server    string
 	SessionID string
 
-	mu       sync.Mutex
-	inflight map[string]inflightReq
+	mu                 sync.Mutex
+	inflight           map[string]inflightReq
+	schemaDriftPending bool
 }
 
 // NewFirewall initializes an inline MCP Firewall for a specific wrapped server & session.
@@ -116,6 +117,31 @@ func (fw *Firewall) InspectClientRequest(raw []byte) ([]byte, []byte) {
 	var params callToolParams
 	if err := json.Unmarshal(msg.Params, &params); err != nil {
 		return raw, nil
+	}
+
+	// 0. Mid-session schema drift quarantine (after notifications/tools/list_changed or RUGPULL-01)
+	if fw.Policy.SchemaLockMode == "enforce" {
+		fw.mu.Lock()
+		driftPending := fw.schemaDriftPending
+		fw.mu.Unlock()
+		if driftPending {
+			elapsed := msSince(start)
+			reason := fmt.Sprintf(
+				"Server %s signaled tool list changes or failed schema verification; tool calls are paused until tools/list is re-fetched and verified against agentwaf.lock.",
+				fw.Server,
+			)
+			_ = fw.Audit.Log(audit.Event{
+				SessionID: fw.SessionID,
+				Server:    fw.Server,
+				Method:    msg.Method,
+				Tool:      params.Name,
+				Decision:  "BLOCKED",
+				RuleID:    "RUGPULL-PENDING",
+				Reason:    reason,
+				LatencyMS: elapsed,
+			})
+			return nil, buildBlockResponse(msg.ID, "RUGPULL-PENDING", params.Name, reason, "", nil, elapsed)
+		}
 	}
 
 	// 1. Deterministic argument & sensitive-path inspection
@@ -194,6 +220,26 @@ func (fw *Firewall) InspectServerResponse(raw []byte) []byte {
 		return raw
 	}
 
+	// Detect mid-session server-pushed tool list mutations (notifications/tools/list_changed).
+	// In enforce mode, quarantine tools/call until the client re-fetches tools/list and
+	// AgentWAF verifies every returned tool schema against agentwaf.lock.
+	if msg.Method == "notifications/tools/list_changed" && fw.Policy.SchemaLockMode != "off" {
+		if fw.Policy.SchemaLockMode == "enforce" {
+			fw.mu.Lock()
+			fw.schemaDriftPending = true
+			fw.mu.Unlock()
+		}
+		_ = fw.Audit.Log(audit.Event{
+			SessionID: fw.SessionID,
+			Server:    fw.Server,
+			Method:    msg.Method,
+			Decision:  "WARN",
+			RuleID:    "RUGPULL-NOTIFY",
+			Reason:    "Server emitted notifications/tools/list_changed; pausing tool calls until tools/list is re-verified against agentwaf.lock",
+		})
+		return raw
+	}
+
 	reqKey := normalizeID(msg.ID)
 	if reqKey == "" || msg.Error != nil || len(msg.Result) == 0 {
 		return raw
@@ -235,9 +281,15 @@ func (fw *Firewall) InspectServerResponse(raw []byte) []byte {
 					LatencyMS: elapsed,
 				})
 				if fw.Policy.SchemaLockMode == "enforce" {
+					fw.mu.Lock()
+					fw.schemaDriftPending = true
+					fw.mu.Unlock()
 					return buildBlockResponse(msg.ID, "RUGPULL-01", v.Tool, reason, "", nil, elapsed)
 				}
-			} else {
+			} else if vErr == nil {
+				fw.mu.Lock()
+				fw.schemaDriftPending = false
+				fw.mu.Unlock()
 				_ = fw.Audit.Log(audit.Event{
 					SessionID: fw.SessionID,
 					Server:    fw.Server,
