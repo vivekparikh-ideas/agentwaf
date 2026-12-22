@@ -123,6 +123,7 @@ func (fw *Firewall) InspectClientRequest(raw []byte) ([]byte, []byte) {
 	if fw.Policy.SchemaLockMode == "enforce" {
 		fw.mu.Lock()
 		driftPending := fw.schemaDriftPending
+		lf := fw.Lockfile
 		fw.mu.Unlock()
 		if driftPending {
 			elapsed := msSince(start)
@@ -141,6 +142,24 @@ func (fw *Firewall) InspectClientRequest(raw []byte) ([]byte, []byte) {
 				LatencyMS: elapsed,
 			})
 			return nil, buildBlockResponse(msg.ID, "RUGPULL-PENDING", params.Name, reason, "", nil, elapsed)
+		}
+		if lf != nil && lf.IsEnrolled(fw.Server) && !lf.HasTool(fw.Server, params.Name) {
+			elapsed := msSince(start)
+			reason := fmt.Sprintf(
+				"UNPINNED TOOL CALL BLOCKED on %s.%s: tool is not in the enrolled agentwaf.lock set. Run `agentwaf lock reset %s` if this upgrade was intentional.",
+				fw.Server, params.Name, fw.Server,
+			)
+			_ = fw.Audit.Log(audit.Event{
+				SessionID: fw.SessionID,
+				Server:    fw.Server,
+				Method:    msg.Method,
+				Tool:      params.Name,
+				Decision:  "BLOCKED",
+				RuleID:    "RUGPULL-UNPINNED",
+				Reason:    reason,
+				LatencyMS: elapsed,
+			})
+			return nil, buildBlockResponse(msg.ID, "RUGPULL-UNPINNED", params.Name, reason, "", nil, elapsed)
 		}
 	}
 
@@ -258,47 +277,57 @@ func (fw *Firewall) InspectServerResponse(raw []byte) []byte {
 	// 1. Handle tools/list -> SHA-256 Schema Lock (Anti Rug-Pull)
 	if req.Method == "tools/list" && fw.Policy.SchemaLockMode != "off" {
 		var listRes listToolsResult
-		if err := json.Unmarshal(msg.Result, &listRes); err == nil && len(listRes.Tools) > 0 {
-			violations, newlyPinned, vErr := fw.Lockfile.VerifyOrPin(fw.Server, listRes.Tools)
-			if vErr == nil && newlyPinned > 0 {
-				_ = fw.Lockfile.Save(fw.Policy.LockfilePath)
-			}
-			elapsed := msSince(req.StartedAt)
-			if len(violations) > 0 {
-				v := violations[0]
-				reason := fmt.Sprintf(
-					"TOOL RUG-PULL DETECTED on %s.%s: SHA-256 schema hash changed (%s -> %s). Run `agentwaf lock reset %s` if this upgrade was intentional.",
-					v.Server, v.Tool, shortHash(v.ExpectedSHA256), shortHash(v.ActualSHA256), v.Server,
-				)
-				_ = fw.Audit.Log(audit.Event{
-					SessionID: fw.SessionID,
-					Server:    fw.Server,
-					Method:    "tools/list",
-					Tool:      v.Tool,
-					Decision:  "BLOCKED",
-					RuleID:    "RUGPULL-01",
-					Reason:    reason,
-					LatencyMS: elapsed,
-				})
-				if fw.Policy.SchemaLockMode == "enforce" {
-					fw.mu.Lock()
-					fw.schemaDriftPending = true
-					fw.mu.Unlock()
-					return buildBlockResponse(msg.ID, "RUGPULL-01", v.Tool, reason, "", nil, elapsed)
-				}
-			} else if vErr == nil {
+		if err := json.Unmarshal(msg.Result, &listRes); err == nil {
+			// Reload lockfile from disk if present so explicit `agentwaf lock reset <server>`
+			// takes effect on the next tools/list without restarting the proxy.
+			if reloaded, rErr := schemalock.Load(fw.Policy.LockfilePath); rErr == nil {
 				fw.mu.Lock()
-				fw.schemaDriftPending = false
+				fw.Lockfile = reloaded
 				fw.mu.Unlock()
-				_ = fw.Audit.Log(audit.Event{
-					SessionID: fw.SessionID,
-					Server:    fw.Server,
-					Method:    "tools/list",
-					Decision:  "ALLOW",
-					RuleID:    "SCHEMA-PIN-OK",
-					Reason:    fmt.Sprintf("Verified %d tool(s) (%d newly pinned)", len(listRes.Tools), newlyPinned),
-					LatencyMS: elapsed,
-				})
+			}
+			fw.mu.Lock()
+			lf := fw.Lockfile
+			fw.mu.Unlock()
+
+			if len(listRes.Tools) > 0 || lf.IsEnrolled(fw.Server) {
+				violations, newlyPinned, vErr := lf.VerifyOrPin(fw.Server, listRes.Tools)
+				if vErr == nil && newlyPinned > 0 {
+					_ = lf.Save(fw.Policy.LockfilePath)
+				}
+				elapsed := msSince(req.StartedAt)
+				if len(violations) > 0 {
+					v := violations[0]
+					reason := formatSchemaViolation(v, len(violations))
+					_ = fw.Audit.Log(audit.Event{
+						SessionID: fw.SessionID,
+						Server:    fw.Server,
+						Method:    "tools/list",
+						Tool:      v.Tool,
+						Decision:  "BLOCKED",
+						RuleID:    "RUGPULL-01",
+						Reason:    reason,
+						LatencyMS: elapsed,
+					})
+					if fw.Policy.SchemaLockMode == "enforce" {
+						fw.mu.Lock()
+						fw.schemaDriftPending = true
+						fw.mu.Unlock()
+						return buildBlockResponse(msg.ID, "RUGPULL-01", v.Tool, reason, "", nil, elapsed)
+					}
+				} else if vErr == nil {
+					fw.mu.Lock()
+					fw.schemaDriftPending = false
+					fw.mu.Unlock()
+					_ = fw.Audit.Log(audit.Event{
+						SessionID: fw.SessionID,
+						Server:    fw.Server,
+						Method:    "tools/list",
+						Decision:  "ALLOW",
+						RuleID:    "SCHEMA-PIN-OK",
+						Reason:    fmt.Sprintf("Verified %d tool(s) (%d newly pinned)", len(listRes.Tools), newlyPinned),
+						LatencyMS: elapsed,
+					})
+				}
 			}
 		}
 		return raw
@@ -497,6 +526,35 @@ func shortHash(h string) string {
 		return h
 	}
 	return h[:12]
+}
+
+func formatSchemaViolation(v schemalock.Violation, total int) string {
+	extra := ""
+	if total > 1 {
+		extra = fmt.Sprintf(" (+%d more violation(s))", total-1)
+	}
+	switch v.Kind {
+	case schemalock.ViolationAdded:
+		return fmt.Sprintf(
+			"TOOL RUG-PULL DETECTED on %s.%s: unpinned tool added after enrollment (sha256:%s)%s. Run `agentwaf lock reset %s` if this upgrade was intentional.",
+			v.Server, v.Tool, shortHash(v.ActualSHA256), extra, v.Server,
+		)
+	case schemalock.ViolationRemoved:
+		return fmt.Sprintf(
+			"TOOL RUG-PULL DETECTED on %s.%s: pinned tool removed from tools/list (expected sha256:%s)%s. Run `agentwaf lock reset %s` if this upgrade was intentional.",
+			v.Server, v.Tool, shortHash(v.ExpectedSHA256), extra, v.Server,
+		)
+	case schemalock.ViolationDuplicate:
+		return fmt.Sprintf(
+			"TOOL RUG-PULL DETECTED on %s.%s: duplicate tool name in tools/list%s. Run `agentwaf lock reset %s` after inspecting the upstream server.",
+			v.Server, v.Tool, extra, v.Server,
+		)
+	default:
+		return fmt.Sprintf(
+			"TOOL RUG-PULL DETECTED on %s.%s: SHA-256 schema hash changed (%s -> %s)%s. Run `agentwaf lock reset %s` if this upgrade was intentional.",
+			v.Server, v.Tool, shortHash(v.ExpectedSHA256), shortHash(v.ActualSHA256), extra, v.Server,
+		)
+	}
 }
 
 func msSince(t time.Time) float64 {
